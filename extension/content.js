@@ -624,31 +624,19 @@
   }
 
   // ------------------------------------------------------------------ shadow UI
-  var SHADOW_HTML =
-    '<button class="pill-btn" id="pill" type="button" title="Open the Xshtick stage"><span class="live"></span><span>🎭 Xshtick</span></button>' +
-    '<div class="overlay" id="overlay" role="dialog" aria-label="Xshtick stage">' +
-      '<canvas class="stage" id="canvas"></canvas>' +
-      '<div class="topbar">' +
-        '<div class="chip-pill"><span class="dot" id="topDot"></span><span id="topStatus">Xshtick</span></div>' +
-        '<div class="chip-pill" id="topSpeaker">🎙 —</div>' +
-      '</div>' +
-      '<button class="close-x" id="closeX" type="button" title="Close (Esc)">✕ Close</button>' +
-      '<button class="bar-toggle" id="barToggle" type="button">🎛 Controls</button>' +
-      '<div class="bar" id="bar">' +
-        '<div class="row">' +
-          '<span class="count" id="counts">Stage 0 · Crowd 0</span>' +
-          '<span class="spacer"></span>' +
-          '<button class="b emoji" data-emoji="😂" type="button">😂</button>' +
-          '<button class="b emoji" data-emoji="👏" type="button">👏</button>' +
-          '<button class="b emoji" data-emoji="🔥" type="button">🔥</button>' +
-          '<button class="b emoji" data-emoji="❤️" type="button">❤️</button>' +
-          '<button class="b small" id="hideBtn" type="button" title="Hide this bar (H)">▼ Hide</button>' +
-          '<button class="b close" id="closeBtn" type="button">✕ Close</button>' +
-        '</div>' +
-        '<div class="row"><span class="hint">Click a stick figure on stage to force them as talking · H hides this bar · Esc closes</span></div>' +
-        '<p class="note" id="note"></p>' +
-      '</div>' +
-    '</div>';
+  function mkEl(tag, attrs, children) {
+    var node = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) { node.setAttribute(k, attrs[k]); });
+    }
+    if (children) {
+      children.forEach(function (ch) {
+        if (typeof ch === 'string') node.appendChild(document.createTextNode(ch));
+        else if (ch) node.appendChild(ch);
+      });
+    }
+    return node;
+  }
 
   function buildHost() {
     if (host && host.isConnected) return;
@@ -660,9 +648,41 @@
     link.rel = 'stylesheet';
     try { link.href = EXT.runtime.getURL('styles.css'); } catch (e) {}
     shadow.appendChild(link);
-    var wrap = document.createElement('div');
-    wrap.innerHTML = SHADOW_HTML;
-    while (wrap.firstChild) shadow.appendChild(wrap.firstChild);
+
+    var pillEl = mkEl('button', { 'class': 'pill-btn', id: 'pill', type: 'button', title: 'Open the Xshtick stage' }, [
+      mkEl('span', { 'class': 'live' }),
+      mkEl('span', null, ['🎭 Xshtick'])
+    ]);
+    var overlayEl = mkEl('div', { 'class': 'overlay', id: 'overlay', role: 'dialog', 'aria-label': 'Xshtick stage' }, [
+      mkEl('canvas', { 'class': 'stage', id: 'canvas' }),
+      mkEl('div', { 'class': 'topbar' }, [
+        mkEl('div', { 'class': 'chip-pill' }, [
+          mkEl('span', { 'class': 'dot', id: 'topDot' }),
+          mkEl('span', { id: 'topStatus' }, ['Xshtick'])
+        ]),
+        mkEl('div', { 'class': 'chip-pill', id: 'topSpeaker' }, ['🎙 —'])
+      ]),
+      mkEl('button', { 'class': 'close-x', id: 'closeX', type: 'button', title: 'Close (Esc)' }, ['✕ Close']),
+      mkEl('button', { 'class': 'bar-toggle', id: 'barToggle', type: 'button' }, ['🎛 Controls']),
+      mkEl('div', { 'class': 'bar', id: 'bar' }, [
+        mkEl('div', { 'class': 'row' }, [
+          mkEl('span', { 'class': 'count', id: 'counts' }, ['Stage 0 · Crowd 0']),
+          mkEl('span', { 'class': 'spacer' }),
+          mkEl('button', { 'class': 'b emoji', 'data-emoji': '😂', type: 'button' }, ['😂']),
+          mkEl('button', { 'class': 'b emoji', 'data-emoji': '👏', type: 'button' }, ['👏']),
+          mkEl('button', { 'class': 'b emoji', 'data-emoji': '🔥', type: 'button' }, ['🔥']),
+          mkEl('button', { 'class': 'b emoji', 'data-emoji': '❤️', type: 'button' }, ['❤️']),
+          mkEl('button', { 'class': 'b small', id: 'hideBtn', type: 'button', title: 'Hide this bar (H)' }, ['▼ Hide']),
+          mkEl('button', { 'class': 'b close', id: 'closeBtn', type: 'button' }, ['✕ Close'])
+        ]),
+        mkEl('div', { 'class': 'row' }, [
+          mkEl('span', { 'class': 'hint' }, ['Click a stick figure on stage to force them as talking · H hides this bar · Esc closes'])
+        ]),
+        mkEl('p', { 'class': 'note', id: 'note' })
+      ])
+    ]);
+    shadow.appendChild(pillEl);
+    shadow.appendChild(overlayEl);
     (document.body || document.documentElement).appendChild(host);
 
     ui.pill = shadow.getElementById('pill');
