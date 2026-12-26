@@ -748,6 +748,11 @@
     detectedStage: 0,
     detectedCrowd: 0,
     speakingCount: 0,
+    crowdSlots: [],
+    reactByPerson: new Map(),
+    mosh: 0,
+    moshAngle: 0,
+    moshShuffleTimer: 0,
     nextId: 1
   };
   var people = new Map(); // key -> person (kept across polls so images and talk timers survive)
@@ -763,7 +768,10 @@
       imgOk: false,
       hue: hashStr(key || label || 'x') % 360,
       phase: Math.random() * Math.PI * 2,
-      x: 0, y: 0, r: 20, scale: 1,
+      x: 0, y: 0, homeX: 0, homeY: 0, placed: false, r: 20, scale: 1,
+      hop: 0, excited: 0,
+      moshRing: 0.30 + Math.random() * 0.68,
+      moshOff: Math.random() * Math.PI * 2,
       role: '',
       detected: false,   // X says this person is speaking
       speaking: false,
@@ -888,6 +896,9 @@
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
     state.reactions.length = 0;
+    state.reactByPerson.clear();
+    state.crowdSlots.length = 0;
+    state.mosh = 0;
     attachReactionObserver(null);
     updatePill();
   }
@@ -1165,6 +1176,7 @@
     state.anySpeaking = anySpeaking;
     state.level = levelSum;
     updateReactions(dt, anySpeaking);
+    updateCrowd(dt);
   }
 
   function waveState(p) {
@@ -1191,14 +1203,39 @@
     }
   }
 
+  function triggerCrowdReaction(p, isCrowd) {
+    if (!p) return;
+    state.reactByPerson.set(p.key, state.time);
+    if (!isCrowd) return;
+    p.excited = 2.6;
+    p.hop = 1.0;
+    // Reshuffle: move this person to a new spot in the crowd so neighbors scoot over!
+    var slots = state.crowdSlots;
+    var n = slots.length;
+    if (n > 1) {
+      var oldIdx = slots.indexOf(p.key);
+      if (oldIdx !== -1) {
+        var step = 2 + Math.floor(Math.random() * Math.min(6, n - 1));
+        var dir = Math.random() < 0.5 ? -1 : 1;
+        var newIdx = oldIdx + dir * step;
+        if (newIdx < 0 || newIdx >= n) newIdx = oldIdx - dir * step;
+        newIdx = Math.max(0, Math.min(n - 1, newIdx));
+        if (newIdx === oldIdx) newIdx = (oldIdx + 1) % n;
+        slots.splice(oldIdx, 1);
+        slots.splice(newIdx, 0, p.key);
+      }
+    }
+  }
+
   function spawnReactionForPerson(emoji, key) {
     if (state.reactions.length > 40) state.reactions.shift();
-    var p = null;
+    var p = null, isCrowd = false;
     for (var i = 0; i < state.stage.length; i++) { if (state.stage[i].key === key) { p = state.stage[i]; break; } }
     if (!p) {
-      for (var j = 0; j < state.crowd.length; j++) { if (state.crowd[j].key === key) { p = state.crowd[j]; break; } }
+      for (var j = 0; j < state.crowd.length; j++) { if (state.crowd[j].key === key) { p = state.crowd[j]; isCrowd = true; break; } }
     }
     if (p && p.x && p.y) {
+      triggerCrowdReaction(p, isCrowd);
       state.reactions.push({ emoji: emoji, x: p.x, y: p.y - p.r * 3.2, vy: 44 + Math.random() * 26, life: 0, max: 2.8 + Math.random() * 0.8, ph: Math.random() * 6 });
       return;
     }
@@ -1210,9 +1247,72 @@
     var n = state.crowd.length;
     var idx = fromIndex != null ? fromIndex : Math.floor(Math.random() * Math.max(1, n));
     var p = n ? state.crowd[idx % n] : null;
+    if (p) triggerCrowdReaction(p, true);
     var x = p ? p.x : W * (0.2 + Math.random() * 0.6);
     var y = p ? p.y - p.r * 3 : H * 0.85;
     state.reactions.push({ emoji: emoji, x: x, y: y, vy: 40 + Math.random() * 30, life: 0, max: 2.6 + Math.random(), ph: Math.random() * 6 });
+  }
+
+  function updateCrowd(dt) {
+    // Count unique people who reacted in the last 8 seconds so one spammer only wanders
+    // around reshuffling seats, while 3+ unique people set off the swirling moshpit!
+    var now = state.time;
+    var unique = 0;
+    state.reactByPerson.forEach(function (ts, key) {
+      if (now - ts <= 8.0) unique++;
+      else state.reactByPerson.delete(key);
+    });
+    var moshTarget = unique < 3 ? 0 : unique === 3 ? 0.42 : unique === 4 ? 0.72 : Math.min(1, 0.85 + (unique - 5) * 0.08);
+    var rate = moshTarget > state.mosh ? 1.4 : 0.35;
+    state.mosh += (moshTarget - state.mosh) * Math.min(1, dt * rate);
+    if (state.mosh < 0.005 && moshTarget === 0) state.mosh = 0;
+
+    if (state.mosh > 0.01) {
+      state.moshAngle += dt * (1.4 + state.mosh * 4.4);
+    }
+    if (state.mosh > 0.35 && state.crowdSlots.length > 2) {
+      state.moshShuffleTimer += dt;
+      if (state.moshShuffleTimer >= 1.8) {
+        state.moshShuffleTimer = 0;
+        var shift = state.crowdSlots.shift();
+        state.crowdSlots.push(shift);
+      }
+    } else {
+      state.moshShuffleTimer = 0;
+    }
+
+    var n = state.crowd.length;
+    if (!n || !W || !H) return;
+    var top = L.stageTop + H * 0.045;
+    var avail = H - top;
+    var usableW = W * 0.90;
+    var pitCx = W * 0.5;
+    var pitCy = top + avail * 0.62;
+    var pitRx = usableW * 0.42;
+    var pitRy = avail * 0.34;
+    var follow = 1 - Math.exp(-dt * (state.mosh > 0.2 ? 6.5 : 4.5));
+
+    for (var i = 0; i < n; i++) {
+      var p = state.crowd[i];
+      if (p.hop > 0) p.hop = Math.max(0, p.hop - dt * 1.7);
+      if (p.excited > 0) p.excited = Math.max(0, p.excited - dt);
+      var tx = p.homeX || p.x;
+      var ty = p.homeY || p.y;
+      if (state.mosh > 0.01) {
+        var ang = state.moshAngle * (0.75 + 0.45 * (1 - p.moshRing)) + p.moshOff;
+        var pulse = 1 + 0.12 * Math.sin(now * 5.5 + p.phase);
+        var mx = pitCx + Math.cos(ang) * pitRx * p.moshRing * pulse;
+        var my = pitCy + Math.sin(ang) * pitRy * p.moshRing * pulse;
+        tx = tx + (mx - tx) * state.mosh;
+        ty = ty + (my - ty) * state.mosh;
+      }
+      if (!p.placed) {
+        p.x = tx; p.y = ty; p.placed = true;
+      } else {
+        p.x += (tx - p.x) * follow;
+        p.y += (ty - p.y) * follow;
+      }
+    }
   }
 
   // ================================================================== drawing (from index.html)
@@ -1230,7 +1330,24 @@
 
   function placeCrowd() {
     var n = state.crowd.length;
-    if (!n) return;
+    if (!n) { state.crowdSlots.length = 0; return; }
+    // Sync persistent seat order with current crowd members
+    var present = new Set();
+    for (var k = 0; k < n; k++) present.add(state.crowd[k].key);
+    var slots = [];
+    var seen = new Set();
+    for (var s = 0; s < state.crowdSlots.length; s++) {
+      var sk = state.crowdSlots[s];
+      if (present.has(sk) && !seen.has(sk)) { slots.push(sk); seen.add(sk); }
+    }
+    for (var a = 0; a < n; a++) {
+      var ak = state.crowd[a].key;
+      if (!seen.has(ak)) { slots.push(ak); seen.add(ak); }
+    }
+    state.crowdSlots = slots;
+    var indexOfKey = new Map();
+    for (var m = 0; m < slots.length; m++) indexOfKey.set(slots[m], m);
+
     var rows = n > 42 ? 4 : n > 24 ? 3 : n > 8 ? 2 : 1;
     var perRow = Math.ceil(n / rows);
     var top = L.stageTop + H * 0.045;
@@ -1240,8 +1357,10 @@
     var rowZoom = rows >= 4 ? 0.72 : rows === 3 ? 0.82 : 1.0;
     for (var i = 0; i < n; i++) {
       var p = state.crowd[i];
-      var row = Math.min(rows - 1, Math.floor(i / perRow));
-      var j = i - row * perRow;
+      var slot = indexOfKey.get(p.key);
+      if (slot == null) slot = i;
+      var row = Math.min(rows - 1, Math.floor(slot / perRow));
+      var j = slot - row * perRow;
       var count = Math.min(perRow, n - row * perRow);
       var depthT = rows === 1 ? 1 : row / (rows - 1); // 0 = back row, 1 = front row
       var maxRByWidth = (usableW / Math.max(count, 1)) * 0.36;
@@ -1250,9 +1369,14 @@
       p.scale = p.r / 22;
       // Slight theater-style stagger on alternating rows
       var stagger = (rows > 1 && row % 2 === 1) ? 0.22 : 0;
-      p.x = margin + usableW * ((j + 0.5 + stagger) / (count + (stagger ? 0.44 : 0)));
-      p.y = rows === 1 ? top + avail * 0.88 : top + avail * (0.34 + 0.61 * depthT);
+      p.homeX = margin + usableW * ((j + 0.5 + stagger) / (count + (stagger ? 0.44 : 0)));
+      p.homeY = rows === 1 ? top + avail * 0.88 : top + avail * (0.34 + 0.61 * depthT);
       p.row = row;
+      if (!p.placed) {
+        p.x = p.homeX;
+        p.y = p.homeY;
+        p.placed = true;
+      }
     }
   }
 
@@ -1262,9 +1386,10 @@
     placeCrowd();
     drawEqualizer();
     drawSpotlights();
+    drawMoshFloor();
     var i;
-    for (i = 0; i < state.crowd.length; i++) if (state.crowd[i].row === 0) drawCrowdFigure(state.crowd[i]);
-    for (i = 0; i < state.crowd.length; i++) if (state.crowd[i].row !== 0) drawCrowdFigure(state.crowd[i]);
+    var crowdSorted = state.crowd.slice().sort(function (a, b) { return a.y - b.y; });
+    for (i = 0; i < crowdSorted.length; i++) drawCrowdFigure(crowdSorted[i]);
     for (i = 0; i < state.stage.length; i++) drawStageFigure(state.stage[i]);
     drawReactions();
   }
@@ -1546,21 +1671,48 @@
     }
   }
 
+  function drawMoshFloor() {
+    if (state.mosh <= 0.12) return;
+    var top = L.stageTop + H * 0.045;
+    var avail = H - top;
+    var cx = W * 0.5, cy = top + avail * 0.62;
+    var rx = W * 0.39, ry = avail * 0.33;
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (var i = 0; i < 3; i++) {
+      var frac = 0.42 + i * 0.27;
+      var a0 = state.moshAngle * (1.2 - i * 0.2) + i * 2.1;
+      ctx.strokeStyle = i % 2 === 0
+        ? 'rgba(226, 178, 90,' + (state.mosh * (0.28 - i * 0.05)).toFixed(3) + ')'
+        : 'rgba(176, 108, 224,' + (state.mosh * 0.24).toFixed(3) + ')';
+      ctx.lineWidth = 2.5 + state.mosh * 2;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx * frac, ry * frac, 0, a0, a0 + Math.PI * 1.15);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   function drawCrowdFigure(p) {
     var s = p.scale, r = p.r;
     var t = state.time + p.phase;
     var groove = Math.min(1, state.level * 3);
-    var bob = Math.sin(t * (2 + groove * 4)) * (1 + groove * 3.5) * s;
-    var feetY = p.y;
+    var hype = Math.min(1.4, groove + (p.excited > 0 ? 0.65 : 0) + state.mosh * 0.95);
+    var jump = p.hop > 0 ? Math.sin(p.hop * Math.PI) * 20 * s : 0;
+    var moshBounce = state.mosh > 0.05 ? Math.abs(Math.sin(t * 7.5)) * 7 * state.mosh * s : 0;
+    var lift = jump + moshBounce;
+    var bob = Math.sin(t * (2 + hype * 4.5)) * (1 + hype * 3.5) * s;
+    var groundY = p.y;
+    var feetY = groundY - lift;
     var hipY = feetY - 30 * s;
     var shoulderY = hipY - 26 * s;
     var headCy = shoulderY - r - 3 * s + bob;
-    var cx = p.x + Math.sin(t * 1.3) * groove * 2 * s;
+    var cx = p.x + Math.sin(t * (1.3 + state.mosh * 3)) * hype * 2.4 * s;
 
-    ctx.fillStyle = 'rgba(0,0,0,0.3)';
-    ctx.beginPath(); ctx.ellipse(p.x, feetY + 2, 16 * s, 4 * s, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(0,0,0,' + (0.3 * Math.max(0.35, 1 - lift / (32 * s))).toFixed(2) + ')';
+    ctx.beginPath(); ctx.ellipse(p.x, groundY + 2, 16 * s, 4 * s, 0, 0, Math.PI * 2); ctx.fill();
 
-    ctx.strokeStyle = '#cdbfb2';
+    ctx.strokeStyle = (p.excited > 0 || state.mosh > 0.35) ? '#ffe2b0' : '#cdbfb2';
     ctx.lineWidth = 2.4 * s;
     ctx.lineCap = 'round';
     ctx.beginPath();
@@ -1568,8 +1720,8 @@
     ctx.moveTo(cx, hipY); ctx.lineTo(cx + 9 * s, feetY);
     ctx.moveTo(cx, hipY); ctx.lineTo(cx, shoulderY + bob * 0.5);
     var shY = shoulderY + 4 * s + bob * 0.5;
-    var raise = groove * 0.9;
-    var sway = Math.sin(t * 3) * 0.2 * groove;
+    var raise = Math.min(2.2, hype * 1.15 + (p.hop > 0 ? 0.9 : 0));
+    var sway = Math.sin(t * (3 + state.mosh * 5)) * (0.25 + state.mosh * 0.5) * hype;
     ctx.moveTo(cx, shY); ctx.lineTo(cx - 18 * s * Math.sin(0.5 + raise) - sway * 6, shY + 18 * s * Math.cos(0.5 + raise));
     ctx.moveTo(cx, shY); ctx.lineTo(cx + 18 * s * Math.sin(0.5 + raise) + sway * 6, shY + 18 * s * Math.cos(0.5 + raise));
     ctx.stroke();
