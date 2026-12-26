@@ -477,6 +477,138 @@
     return result;
   }
 
+  // ---- live X Spaces reaction detection (read-only) -----------------------
+  // Extracts reaction emojis currently displayed on a participant's tile (Twemoji <img>
+  // or standalone emoji text nodes), ignoring interactive picker buttons.
+  var EMOJI_CHAR_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2764}]/u;
+  var tileBaseEmojis = new Map();  // key -> Set of emojis already present on first sight (display-name emojis)
+  var tilePrevEmojis = new Map();  // key -> Set of emojis seen on previous poll
+  var recentReactAt = new Map();   // key|emoji -> timestamp (ms) for dedupe
+
+  function tileEmojis(tile) {
+    var found = [];
+    if (!tile || !tile.isConnected) return found;
+    // 1. Twemoji images (X renders almost all Space reactions as abs-0.twimg.com/emoji/... <img alt="😂">)
+    var eimgs = tile.querySelectorAll('img[src*="/emoji/"], img[src*="twemoji"]');
+    for (var i = 0; i < eimgs.length; i++) {
+      var im = eimgs[i];
+      if (!visible(im)) continue;
+      if (im.closest('[role="menu"], [role="menuitem"]')) continue;
+      var alt = (im.getAttribute('alt') || '').trim();
+      if (alt && alt.length <= 8) found.push({ emoji: alt, img: im });
+    }
+    // 2. Standalone Unicode emoji badges (leaf span/div containing only 1-2 emoji chars)
+    var leaves = tile.querySelectorAll('span, div');
+    for (var j = 0; j < leaves.length && j < 80; j++) {
+      var n = leaves[j];
+      if (n.children.length > 0 || !visible(n)) continue;
+      if (n.closest('[role="menu"], [role="menuitem"]')) continue;
+      var t = (n.textContent || '').trim();
+      if (t && t.length <= 6 && EMOJI_CHAR_RE.test(t) && !/[A-Za-z0-9]/.test(t)) {
+        found.push({ emoji: t, node: n });
+      }
+    }
+    return found;
+  }
+
+  function detectTileReactions(scan) {
+    if (!scan || !scan.found || !scan.people.length) return;
+    var now = performance.now();
+    for (var i = 0; i < scan.people.length; i++) {
+      var d = scan.people[i];
+      var list = tileEmojis(d.tile);
+      var counts = {};
+      for (var j = 0; j < list.length; j++) {
+        var em = list[j].emoji;
+        counts[em] = (counts[em] || 0) + 1;
+      }
+      if (!tileBaseEmojis.has(d.key)) {
+        // First time seeing this person: record their display-name emoji counts as baseline.
+        tileBaseEmojis.set(d.key, counts);
+        tilePrevEmojis.set(d.key, counts);
+        continue;
+      }
+      var base = tileBaseEmojis.get(d.key);
+      var prev = tilePrevEmojis.get(d.key) || {};
+      var keys = Object.keys(counts);
+      for (var k = 0; k < keys.length; k++) {
+        var e = keys[k];
+        var c = counts[e];
+        var baseC = base[e] || 0;
+        var prevC = prev[e] || 0;
+        // Fire when an emoji count rises above both baseline AND previous poll (new reaction appeared!)
+        if (c > baseC && c > prevC) {
+          var dk = d.key + '|' + e;
+          var last = recentReactAt.get(dk) || 0;
+          if (now - last > 1400) {
+            recentReactAt.set(dk, now);
+            spawnReactionForPerson(e, d.key);
+          }
+        }
+      }
+      // If a baseline emoji disappears (e.g. they joined mid-reaction), lower baseline so future ones trigger.
+      var bkeys = Object.keys(base);
+      for (var b = 0; b < bkeys.length; b++) {
+        var be = bkeys[b];
+        if ((counts[be] || 0) < base[be]) base[be] = counts[be] || 0;
+      }
+      tilePrevEmojis.set(d.key, counts);
+    }
+    if (recentReactAt.size > 300) recentReactAt.clear();
+  }
+
+  // Also observe fast DOM insertions inside the Space root so brief (<250ms) reaction badges are never missed.
+  var reactObserver = null, reactObservedRoot = null;
+  function attachReactionObserver(root) {
+    if (root === reactObservedRoot) return;
+    if (reactObserver) { try { reactObserver.disconnect(); } catch (e) {} reactObserver = null; }
+    reactObservedRoot = root || null;
+    if (!root || typeof MutationObserver === 'undefined') return;
+    reactObserver = new MutationObserver(function (muts) {
+      if (!overlayOpen || state.demo || state.autoDemo) return;
+      var now = performance.now();
+      for (var m = 0; m < muts.length; m++) {
+        var added = muts[m].addedNodes;
+        if (!added || !added.length) continue;
+        for (var a = 0; a < added.length; a++) {
+          var node = added[a];
+          if (!node || node.nodeType !== 1) continue;
+          if (node.closest && node.closest('#xshtick-host, [role="menu"], [role="menuitem"], [role="dialog"]')) continue;
+          // Skip the emoji reaction picker tray (a bar/grid of multiple emoji buttons appearing together)
+          var imgs = node.tagName === 'IMG' ? [node] : Array.prototype.slice.call(node.querySelectorAll('img[src*="/emoji/"], img[src*="twemoji"]'));
+          if (imgs.length > 3) continue; // picker tray with 10 emojis
+          for (var i = 0; i < imgs.length; i++) {
+            var im = imgs[i];
+            if (!im.src || !/(\/emoji\/|twemoji)/i.test(im.src)) continue;
+            if (im.closest && im.closest('button[aria-label*="React" i], [role="menu"]')) continue;
+            var em = (im.getAttribute('alt') || '').trim();
+            if (!em || em.length > 8) continue;
+            // Match back to the participant tile if this emoji appeared inside one
+            var matchedKey = '';
+            if (lastScan && lastScan.people) {
+              for (var p = 0; p < lastScan.people.length; p++) {
+                if (lastScan.people[p].tile && lastScan.people[p].tile.contains(im)) {
+                  matchedKey = lastScan.people[p].key;
+                  break;
+                }
+              }
+            }
+            if (!matchedKey) continue; // ignore display-name re-renders outside tiles
+            var base = tileBaseEmojis.get(matchedKey);
+            if (!base) continue; // brand-new tile just mounted, not a reaction
+            var dk = matchedKey + '|' + em;
+            var last = recentReactAt.get(dk) || 0;
+            if (now - last > 1400) {
+              recentReactAt.set(dk, now);
+              spawnReactionForPerson(em, matchedKey);
+            }
+          }
+        }
+      }
+    });
+    try { reactObserver.observe(root, { childList: true, subtree: true }); } catch (e) {}
+  }
+
   // Decide stage vs audience.
   function splitRoles(scan) {
     var stage = [], crowd = [];
@@ -804,6 +936,7 @@
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
     state.reactions.length = 0;
+    attachReactionObserver(null);
     updatePill();
   }
 
@@ -876,6 +1009,8 @@
     state.crowdTotal = split.crowdTotal;
     state.detectedStage = state.stage.length;
     state.detectedCrowd = split.crowdTotal;
+    attachReactionObserver(scan.root);
+    detectTileReactions(scan);
     if (people.size > 600) {
       people.forEach(function (p, k) { if (now - p.seenAt > 600000) people.delete(k); });
     }
@@ -1106,11 +1241,27 @@
       r.x += Math.sin(r.life * 3 + r.ph) * 18 * dt;
       if (r.life > r.max) rs.splice(i, 1);
     }
-    state.nextAutoReact -= dt;
-    if (state.nextAutoReact <= 0) {
-      state.nextAutoReact = 2.5 + Math.random() * 4;
-      if (voice && state.crowd.length && Math.random() < 0.8) spawnReaction(EMOJIS[Math.floor(Math.random() * EMOJIS.length)]);
+    if (state.demo || state.autoDemo) {
+      state.nextAutoReact -= dt;
+      if (state.nextAutoReact <= 0) {
+        state.nextAutoReact = 2.5 + Math.random() * 4;
+        if (voice && state.crowd.length && Math.random() < 0.8) spawnReaction(EMOJIS[Math.floor(Math.random() * EMOJIS.length)]);
+      }
     }
+  }
+
+  function spawnReactionForPerson(emoji, key) {
+    if (state.reactions.length > 40) state.reactions.shift();
+    var p = null;
+    for (var i = 0; i < state.stage.length; i++) { if (state.stage[i].key === key) { p = state.stage[i]; break; } }
+    if (!p) {
+      for (var j = 0; j < state.crowd.length; j++) { if (state.crowd[j].key === key) { p = state.crowd[j]; break; } }
+    }
+    if (p && p.x && p.y) {
+      state.reactions.push({ emoji: emoji, x: p.x, y: p.y - p.r * 3.2, vy: 44 + Math.random() * 26, life: 0, max: 2.8 + Math.random() * 0.8, ph: Math.random() * 6 });
+      return;
+    }
+    spawnReaction(emoji);
   }
 
   function spawnReaction(emoji, fromIndex) {
