@@ -766,7 +766,6 @@
       x: 0, y: 0, r: 20, scale: 1,
       role: '',
       detected: false,   // X says this person is speaking
-      forced: false,     // user clicked them to force speaking
       speaking: false,
       talkTime: 0,
       silence: 0,
@@ -846,19 +845,7 @@
         mkEl('div', { 'class': 'chip-pill', id: 'topSpeaker' }, ['🎙 —'])
       ]),
       mkEl('button', { 'class': 'close-x', id: 'closeX', type: 'button', title: 'Close (Esc)' }, ['✕ Close']),
-      mkEl('button', { 'class': 'bar-toggle', id: 'barToggle', type: 'button' }, ['🎛 Controls']),
-      mkEl('div', { 'class': 'bar', id: 'bar' }, [
-        mkEl('div', { 'class': 'row' }, [
-          mkEl('span', { 'class': 'count', id: 'counts' }, ['Stage 0 · Crowd 0']),
-          mkEl('span', { 'class': 'spacer' }),
-          mkEl('button', { 'class': 'b small', id: 'hideBtn', type: 'button', title: 'Hide this bar (H)' }, ['▼ Hide']),
-          mkEl('button', { 'class': 'b close', id: 'closeBtn', type: 'button' }, ['✕ Close'])
-        ]),
-        mkEl('div', { 'class': 'row' }, [
-          mkEl('span', { 'class': 'hint' }, ['Click a stick figure on stage to force them as talking · H hides this bar · Esc closes'])
-        ]),
-        mkEl('p', { 'class': 'note', id: 'note' })
-      ])
+      mkEl('div', { 'class': 'counts-pill', id: 'counts' }, ['Stage 0 · Crowd 0'])
     ]);
     shadow.appendChild(pillEl);
     shadow.appendChild(overlayEl);
@@ -866,9 +853,6 @@
 
     ui.pill = shadow.getElementById('pill');
     ui.overlay = shadow.getElementById('overlay');
-    ui.bar = shadow.getElementById('bar');
-    ui.barToggle = shadow.getElementById('barToggle');
-    ui.note = shadow.getElementById('note');
     canvas = shadow.getElementById('canvas');
     ctx = canvas.getContext('2d');
     bg = document.createElement('canvas');
@@ -876,42 +860,11 @@
 
     ui.pill.addEventListener('click', function (e) { e.stopPropagation(); openOverlay(); });
     shadow.getElementById('closeX').addEventListener('click', closeOverlay);
-    shadow.getElementById('closeBtn').addEventListener('click', closeOverlay);
-    shadow.getElementById('hideBtn').addEventListener('click', function () { setBar(true); });
-    ui.barToggle.addEventListener('click', function () { setBar(false); });
-    canvas.addEventListener('pointerdown', onCanvasPointer);
 
     // Keep our own key presses from reaching X's keyboard shortcuts while the overlay is open.
     ['keydown', 'keyup', 'keypress'].forEach(function (type) {
       ui.overlay.addEventListener(type, function (e) { e.stopPropagation(); });
     });
-  }
-
-  function setBar(hidden) {
-    ui.bar.classList.toggle('hidden', hidden);
-    ui.barToggle.style.display = hidden ? '' : 'none';
-    resize();
-  }
-  function showNote(msg) { ui.note.textContent = msg; ui.note.classList.add('show'); }
-  function hideNote() { ui.note.classList.remove('show'); }
-
-  function copyDiagnostic() {
-    var text = buildDiagnostic();
-    var done = function () { showNote('DOM diagnostic copied. Paste it into chat if the talking detection needs tuning.'); };
-    var fallback = function () {
-      try {
-        var ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.cssText = 'position:fixed;left:-9999px;top:0;';
-        shadow.appendChild(ta);
-        ta.select();
-        var ok = document.execCommand('copy');
-        ta.remove();
-        if (ok) done(); else showNote('Could not copy automatically.');
-      } catch (e) { showNote('Could not copy automatically.'); }
-    };
-    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
-    else fallback();
   }
 
   // ------------------------------------------------------------------ open / close
@@ -921,7 +874,6 @@
     overlayOpen = true;
     ui.overlay.classList.add('open');
     ui.pill.classList.remove('show');
-    setBar(false);
     resize();
     poll();
     pollTimer = setInterval(poll, POLL_MS);
@@ -940,16 +892,13 @@
     updatePill();
   }
 
-  // Escape closes; H toggles the bar. Capture phase so it works wherever focus is,
+  // Escape closes. Capture phase so it works wherever focus is,
   // and we stop the event so X doesn't also react to it while our overlay is on top.
   window.addEventListener('keydown', function (e) {
     if (!overlayOpen) return;
     if (e.key === 'Escape') {
       e.preventDefault(); e.stopImmediatePropagation();
       closeOverlay();
-    } else if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      e.preventDefault(); e.stopImmediatePropagation();
-      setBar(!ui.bar.classList.contains('hidden'));
     }
   }, true);
 
@@ -1039,8 +988,7 @@
     DPR = Math.min(window.devicePixelRatio || 1, 1.5);
     W = (ui.overlay && ui.overlay.clientWidth) ? ui.overlay.clientWidth : window.innerWidth;
     VH = (ui.overlay && ui.overlay.clientHeight) ? ui.overlay.clientHeight : window.innerHeight;
-    var inset = (ui.bar && !ui.bar.classList.contains('hidden')) ? Math.min(ui.bar.offsetHeight, VH * 0.5) : 0;
-    H = VH - inset;
+    H = VH;
     canvas.style.height = H + 'px';
     canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
     bg.width = canvas.width; bg.height = canvas.height;
@@ -1199,7 +1147,7 @@
       if (demo) {
         want = (i === demoTurn) && demoLevel(t) > 0.02;
       } else {
-        want = p.forced || p.detected;
+        want = p.detected;
       }
       if (want) {
         p.talkTime += dt;
@@ -1561,7 +1509,7 @@
     }
     if (active) {
       var ws = wave === 2 ? 'both arms!' : wave === 1 ? '1 arm' : (talking ? 'talking' : 'breath');
-      var txt = fmtTime(p.talkTime) + ' · ' + ws + (p.forced ? ' · manual' : '');
+      var txt = fmtTime(p.talkTime) + ' · ' + ws;
       ctx.font = '700 ' + Math.round(12 * Math.max(0.8, s)) + 'px system-ui, sans-serif';
       var tw = ctx.measureText(txt).width + 14;
       var ly = headCy - r - 26;
@@ -1642,33 +1590,6 @@
     ctx.globalAlpha = 1;
   }
 
-  // ================================================================== input on canvas
-  function onCanvasPointer(e) {
-    var rect = canvas.getBoundingClientRect();
-    var x = e.clientX - rect.left, y = e.clientY - rect.top;
-    var demo = state.demo || state.autoDemo;
-    for (var i = 0; i < state.stage.length; i++) {
-      var p = state.stage[i];
-      var headCy = p.headCy != null ? p.headCy : p.y - 100 * p.scale;
-      var top = headCy - p.r - 10, bottom = p.y + 24;
-      if (Math.abs(x - p.x) < Math.max(p.r + 14, 34) && y > top && y < bottom) {
-        if (demo) {
-          // in demo mode a click makes this figure the demo speaker
-          demoStage.forEach(function (q) { q.forced = false; });
-          state.time = i * 75 + 0.5;
-        } else {
-          p.forced = !p.forced;
-          if (!p.forced && !p.detected) { p.silence = BREATH_GRACE + 0.01; }
-        }
-        return;
-      }
-    }
-    for (var j = 0; j < state.crowd.length; j++) {
-      var c = state.crowd[j];
-      if (Math.abs(x - c.x) < c.r + 12 && y > c.y - 110 * c.scale && y < c.y + 10) { spawnReaction(EMOJIS[Math.floor(Math.random() * 4)], j); return; }
-    }
-  }
-
   // ================================================================== loop (30 fps cap)
   var lastFrame = -Infinity, fpsCount = 0, fpsLast = 0, hudTick = 0;
   function loop(now) {
@@ -1711,7 +1632,7 @@
     value: {
       scan: function () { var s = scanSpace(); var sp = splitRoles(s); return { found: s.found, rolesSeen: s.rolesSeen, people: s.people.map(function (p) { return { name: p.name, handle: p.handle, role: p.role, speaking: p.speaking, reasons: p.reasons, src: p.src }; }), stage: sp.stage.map(function (p) { return p.name; }), crowd: sp.crowd.map(function (p) { return p.name; }) }; },
       diagnostic: buildDiagnostic,
-      state: function () { return { open: overlayOpen, demo: state.demo, autoDemo: state.autoDemo, stage: state.stage.map(function (p) { return { label: p.label, speaking: p.speaking, forced: p.forced, detected: p.detected, talkTime: Math.round(p.talkTime), imgOk: p.imgOk }; }), crowd: state.crowd.length, fps: host ? host.dataset.fps : null }; },
+      state: function () { return { open: overlayOpen, demo: state.demo, autoDemo: state.autoDemo, stage: state.stage.map(function (p) { return { label: p.label, speaking: p.speaking, detected: p.detected, talkTime: Math.round(p.talkTime), imgOk: p.imgOk }; }), crowd: state.crowd.length, fps: host ? host.dataset.fps : null }; },
       open: openOverlay,
       close: closeOverlay
     },
