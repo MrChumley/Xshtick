@@ -1528,15 +1528,22 @@
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.font = '600 ' + Math.round(13 * Math.max(0.8, s)) + 'px system-ui, sans-serif';
-    ctx.fillStyle = active ? '#ffe2a0' : 'rgba(240, 225, 210, 0.75)';
+    var nameFont = Math.round(13 * Math.max(0.8, s));
+    ctx.font = '600 ' + nameFont + 'px system-ui, sans-serif';
     var label = p.handle ? '@' + p.handle : p.label;
     if (label.length > 16) label = label.slice(0, 15) + '…';
-    ctx.fillText(label, cx, feetY + 8);
+    // Sit cleanly below the gold stage-edge trim line on the dark stage front.
+    var labelY = Math.max(feetY + 14, L.stageTop + 8);
+    var lw = ctx.measureText(label).width + 12;
+    ctx.fillStyle = 'rgba(12, 6, 10, 0.65)';
+    roundRect(ctx, cx - lw / 2, labelY - 2, lw, nameFont + 5, 6);
+    ctx.fill();
+    ctx.fillStyle = active ? '#ffe2a0' : 'rgba(245, 232, 218, 0.92)';
+    ctx.fillText(label, cx, labelY);
     if (p.role === 'host' || p.role === 'cohost') {
       ctx.font = '500 ' + Math.round(11 * Math.max(0.8, s)) + 'px system-ui, sans-serif';
-      ctx.fillStyle = 'rgba(226, 178, 90, 0.8)';
-      ctx.fillText(p.role === 'host' ? 'Host' : 'Co-host', cx, feetY + 24);
+      ctx.fillStyle = 'rgba(226, 178, 90, 0.9)';
+      ctx.fillText(p.role === 'host' ? 'Host' : 'Co-host', cx, labelY + nameFont + 5);
     }
     if (active) {
       var ws = wave === 2 ? 'both arms!' : wave === 1 ? '1 arm' : (talking ? 'talking' : 'breath');
