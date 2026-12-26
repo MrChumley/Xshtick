@@ -719,10 +719,6 @@
         mkEl('div', { 'class': 'row' }, [
           mkEl('span', { 'class': 'count', id: 'counts' }, ['Stage 0 · Crowd 0']),
           mkEl('span', { 'class': 'spacer' }),
-          mkEl('button', { 'class': 'b emoji', 'data-emoji': '😂', type: 'button' }, ['😂']),
-          mkEl('button', { 'class': 'b emoji', 'data-emoji': '👏', type: 'button' }, ['👏']),
-          mkEl('button', { 'class': 'b emoji', 'data-emoji': '🔥', type: 'button' }, ['🔥']),
-          mkEl('button', { 'class': 'b emoji', 'data-emoji': '❤️', type: 'button' }, ['❤️']),
           mkEl('button', { 'class': 'b small', id: 'hideBtn', type: 'button', title: 'Hide this bar (H)' }, ['▼ Hide']),
           mkEl('button', { 'class': 'b close', id: 'closeBtn', type: 'button' }, ['✕ Close'])
         ]),
@@ -751,17 +747,6 @@
     shadow.getElementById('closeBtn').addEventListener('click', closeOverlay);
     shadow.getElementById('hideBtn').addEventListener('click', function () { setBar(true); });
     ui.barToggle.addEventListener('click', function () { setBar(false); });
-    var emo = shadow.querySelectorAll('button.emoji');
-    for (var i = 0; i < emo.length; i++) {
-      (function (b) {
-        b.addEventListener('click', function () {
-          if (b.disabled || state.anonymous) return;
-          var em = b.getAttribute('data-emoji');
-          spawnReaction(em);
-          setTimeout(function () { spawnReaction(em); }, 180);
-        });
-      })(emo[i]);
-    }
     canvas.addEventListener('pointerdown', onCanvasPointer);
 
     // Keep our own key presses from reaching X's keyboard shortcuts while the overlay is open.
@@ -858,28 +843,9 @@
     return p;
   }
 
-  function updateAnonButtons() {
-    if (!shadow) return;
-    var emo = shadow.querySelectorAll('button.emoji');
-    for (var i = 0; i < emo.length; i++) {
-      var btn = emo[i];
-      if (state.anonymous) {
-        btn.disabled = true;
-        btn.classList.add('anon-disabled');
-        btn.title = 'Disabled while listening anonymously';
-      } else {
-        btn.disabled = false;
-        btn.classList.remove('anon-disabled');
-        btn.removeAttribute('title');
-      }
-    }
-  }
-
   var missedPolls = 0, hadLiveSpace = false;
   function applyScan(scan) {
     scan = scan || { found: false, people: [], rolesSeen: false };
-    state.anonymous = !!scan.anonymous;
-    updateAnonButtons();
     state.found = !!scan.found && scan.people.length > 0;
     if (!state.demo && !state.found && hadLiveSpace && missedPolls < 24) {
       missedPolls++;
