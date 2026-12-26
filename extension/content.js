@@ -70,11 +70,38 @@
   // Find the element that holds the open Space (dialog, sheet, dock, or the /i/spaces/ page).
   var cachedSpaceRoot = null;
   function isValidSpaceRoot(el) {
-    if (!el || !el.isConnected || !visible(el)) return false;
+    if (!el || !el.isConnected) return false;
+    var cs;
+    try { cs = getComputedStyle(el); } catch (e) { return false; }
+    if (cs.visibility === 'hidden' || cs.display === 'none') return false;
+    if (!isSpaceUrl() && (el.tagName === 'MAIN' || el.querySelector('main, [data-testid="primaryColumn"]'))) return false;
     var im = el.querySelectorAll('img[src*="profile_images"], img[src*="default_profile"]').length;
     if (im < 1) return false;
-    var tx = (el.textContent || '').slice(0, 3000);
-    return /\b(Host|Co-?host|Speaker|Listener|Listening)\b/i.test(tx) && /\b(Leave|Mute|Request|Listening|Live|People|Share|End)\b/i.test(tx);
+    var tx = (el.textContent || '').slice(0, 20000);
+    return /\b(Host|Co-?host|Speaker|Listener|Listening)\b/i.test(tx) && /\b(Leave|Mute|Unmute|Request|Listening|Live|People|Share|End)\b/i.test(tx);
+  }
+  function walkUpFromAnchor(anchor, layers) {
+    var cur = anchor, best = null, bestImgs = 0;
+    for (var d = 0; d < 32 && cur && cur !== document.body && cur !== document.documentElement && cur !== layers; d++) {
+      cur = cur.parentElement;
+      if (!cur || cur === document.body || cur === document.documentElement || cur === layers) break;
+      if (!isSpaceUrl() && (cur.tagName === 'MAIN' || cur.querySelector('main, [data-testid="primaryColumn"]'))) break;
+      var cs;
+      try { cs = getComputedStyle(cur); } catch (e) { continue; }
+      if (cs.visibility === 'hidden' || cs.display === 'none') continue;
+      // Note: do NOT break on zero-size wrappers (React Native Web portals inside #layers often have 0x0 wrappers).
+      var inLayers = !!(layers && layers.contains(cur));
+      var r = cur.getBoundingClientRect();
+      if (!inLayers && r.width > window.innerWidth * 0.92 && r.height > window.innerHeight * 0.92) break;
+      var im = cur.querySelectorAll('img[src*="profile_images"], img[src*="default_profile"]').length;
+      if (im < 1) continue;
+      var tx = (cur.textContent || '').slice(0, 20000);
+      if (/\b(Host|Co-?host|Speaker|Listener|Listening)\b/i.test(tx) && /\b(Leave|Mute|Unmute|Request|Listening|Live|People|Share|End)\b/i.test(tx)) {
+        // Prefer the container holding the most participants (without swallowing the main feed).
+        if (im > bestImgs) { best = cur; bestImgs = im; }
+      }
+    }
+    return best;
   }
   function findSpaceRoot() {
     if (isValidSpaceRoot(cachedSpaceRoot)) return cachedSpaceRoot;
@@ -108,12 +135,12 @@
       var isSpaceAria = /space/i.test(aria);
       // Off the /i/spaces/ page, accept dialogs, Space docks/drawers, or any visible panel containing Space controls.
       if (!isSpaceUrl() && !isDialog && !isDock && !isSpaceAria) {
-        var quickTxt = (el.textContent || '').slice(0, 1500);
+        var quickTxt = (el.textContent || '').slice(0, 6000);
         if (!(/\b(Host|Co-?host|Speaker|Listener)\b/i.test(quickTxt) && /\b(Leave|Request|Listening|Live)\b/i.test(quickTxt))) return;
       }
       var imgs = el.querySelectorAll('img[src*="profile_images"], img[src*="default_profile"]').length;
       if (!imgs) return;
-      var txt = (el.textContent || '').slice(0, 4000);
+      var txt = (el.textContent || '').slice(0, 12000);
       var score = Math.min(imgs, 30);
       if (/space/i.test(tid)) score += 6;
       if (el.getAttribute('role') === 'dialog' || el.getAttribute('aria-modal') === 'true') score += 4;
@@ -125,7 +152,7 @@
     });
     if (best && bestScore >= 9) { cachedSpaceRoot = best; return best; }
     if (isSpaceUrl() && best) return best;
-    // Fast exact anchor: X's Space drawer always has a "Leave" (or "End") <button> outside <main>.
+    // Fast exact anchor: X's Space drawer has Leave/End/Mute/Request buttons outside <main>.
     var layers = document.getElementById('layers');
     var btns = document.querySelectorAll('button, [role="button"]');
     for (var i = btns.length - 1; i >= 0; i--) {
@@ -133,22 +160,25 @@
       if (!visible(el) || el.closest('#xshtick-host')) continue;
       if (!isSpaceUrl() && el.closest('main, [data-testid="primaryColumn"], [data-testid="sidebarColumn"]')) continue;
       var t = (el.textContent || '').trim();
-      if (/^(Leave|End|Mute|Unmute|Request)$/i.test(t)) {
-        var cur = el, tight = null;
-        for (var d = 0; d < 16 && cur && cur !== document.body && cur !== layers; d++) {
-          cur = cur.parentElement;
-          if (!cur || !visible(cur)) break;
-          if (!isSpaceUrl() && (cur.tagName === 'MAIN' || cur.querySelector('main, [data-testid="primaryColumn"]'))) break;
-          var r = cur.getBoundingClientRect();
-          if (r.width > window.innerWidth * 0.88 && r.height > window.innerHeight * 0.88) break;
-          var im = cur.querySelectorAll('img[src*="profile_images"], img[src*="default_profile"]').length;
-          var tx = (cur.textContent || '').slice(0, 3000);
-          if (im >= 1 && /\b(Host|Co-?host|Speaker|Listener|Listening)\b/i.test(tx) && /\b(Leave|Mute|Request|Listening|Live|People|Share|End)\b/i.test(tx)) {
-            tight = cur;
-            if (im >= 2) { cachedSpaceRoot = tight; return tight; }
-          }
+      var al = (el.getAttribute('aria-label') || '').trim();
+      if (/^(Leave|End|Mute|Unmute|Request)$/i.test(t) || /^(Leave|End Space|Mute|Unmute|Request to speak)/i.test(al)) {
+        var found = walkUpFromAnchor(el, layers);
+        if (found) { cachedSpaceRoot = found; return found; }
+      }
+    }
+    // Fallback anchor: a "Host" / "Co-host" / "Speaker" role label outside <main> (e.g. if Leave is an icon).
+    var scope = layers || document.body;
+    if (scope) {
+      var leaves = scope.querySelectorAll('span, div');
+      for (var k = leaves.length - 1; k >= 0; k--) {
+        var n = leaves[k];
+        if (n.children.length > 0 || n.closest('#xshtick-host')) continue;
+        if (!isSpaceUrl() && n.closest('main, [data-testid="primaryColumn"], [data-testid="sidebarColumn"]')) continue;
+        var nt = (n.textContent || '').trim();
+        if (/^(Host|Co-?host|Speaker)$/i.test(nt) && visible(n)) {
+          var found2 = walkUpFromAnchor(n, layers);
+          if (found2) { cachedSpaceRoot = found2; return found2; }
         }
-        if (tight) { cachedSpaceRoot = tight; return tight; }
       }
     }
     return null;
@@ -830,7 +860,7 @@
     state.anonymous = !!scan.anonymous;
     updateAnonButtons();
     state.found = !!scan.found && scan.people.length > 0;
-    if (!state.demo && !state.found && hadLiveSpace && missedPolls < 16) {
+    if (!state.demo && !state.found && hadLiveSpace && missedPolls < 24) {
       missedPolls++;
       return;
     }
