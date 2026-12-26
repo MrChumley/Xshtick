@@ -1172,8 +1172,6 @@
     if (!right) { c.moveTo(x + w, L.stageTop * 0.55); c.quadraticCurveTo(x + w * 0.6, L.stageTop * 0.7, x + w, L.stageTop * 0.85); }
     else { c.moveTo(x, L.stageTop * 0.55); c.quadraticCurveTo(x + w * 0.4, L.stageTop * 0.7, x, L.stageTop * 0.85); }
     c.fill();
-    c.fillStyle = '#c99a45';
-    c.fillRect(x, L.stageTop * 0.62, w, 4);
   }
 
   // ================================================================== update
