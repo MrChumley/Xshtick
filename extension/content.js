@@ -206,8 +206,8 @@
   }
 
   function spaceIsPresent() {
-    // Always keep the small button available on x.com so joining a Space (which changes the URL) never hides it.
-    return true;
+    // Only show the Xshtick button while an X Space is actually open on the page.
+    return isSpaceUrl() || !!findSpaceRoot();
   }
 
   // Walk up from an avatar image to the participant "tile" (the clickable cell holding avatar + name).
