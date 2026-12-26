@@ -9,8 +9,13 @@
   },
   "browser_specific_settings": {
     "gecko": {
-      "id": "xshtick@mrchumley.local",
-      "strict_min_version": "109.0"
+      "id": "xshtick@mrchumley.github.io",
+      "strict_min_version": "109.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
     }
   },
   "content_scripts": [
