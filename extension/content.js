@@ -1323,20 +1323,25 @@
 
   var EQ_N = 28;
   var eqVals = new Float32Array(EQ_N);
-  var audioCtx = null, analyser = null, freqData = null, tappedMedia = null, lastAudioTry = 0, realAudioSeen = false;
+  var audioCtx = null, analyser = null, freqData = null, tappedMedia = null, lastAudioTry = 0, realAudioSeen = false, lastRealAudioAt = 0;
 
   function ensureAudioTap() {
     var now = performance.now();
-    if (analyser && tappedMedia && tappedMedia.isConnected) {
+    if (analyser && tappedMedia && tappedMedia.isConnected && !tappedMedia.paused && !tappedMedia.muted) {
       if (audioCtx && audioCtx.state === 'suspended') { try { audioCtx.resume(); } catch (e) {} }
       return;
     }
-    if (now - lastAudioTry < 2000) return;
+    if (now - lastAudioTry < 1500) return;
     lastAudioTry = now;
-    var els = document.querySelectorAll('audio, video');
+    // Prefer <audio> elements (X Spaces plays through <audio>) over feed <video>s, and skip muted elements.
+    var audios = Array.prototype.slice.call(document.querySelectorAll('audio'));
+    var videos = Array.prototype.slice.call(document.querySelectorAll('video'));
+    var els = audios.concat(videos);
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
+      if (el === tappedMedia && el.paused) continue;
       if (el.paused && !el.srcObject) continue;
+      if (el.muted || el.volume === 0) continue;
       try {
         var stream = null;
         if (el.srcObject && el.srcObject.getAudioTracks && el.srcObject.getAudioTracks().length) {
@@ -1347,6 +1352,7 @@
           stream = el.mozCaptureStream();
         }
         if (!stream) continue;
+        if (stream.getAudioTracks && stream.getAudioTracks().length === 0) continue;
         var AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
         if (!audioCtx) audioCtx = new AC();
@@ -1359,6 +1365,7 @@
         analyser = an;
         freqData = new Uint8Array(an.frequencyBinCount);
         tappedMedia = el;
+        lastRealAudioAt = now;
         return;
       } catch (e) {}
     }
@@ -1367,12 +1374,24 @@
   function drawEqualizer() {
     ensureAudioTap();
     var useReal = false;
+    var now = performance.now();
     if (analyser && freqData) {
       analyser.getByteFrequencyData(freqData);
       var sum = 0;
       for (var k = 0; k < freqData.length; k++) sum += freqData[k];
-      if (sum > 20) { realAudioSeen = true; useReal = true; }
-      else if (realAudioSeen) { useReal = true; }
+      if (sum > 12) {
+        realAudioSeen = true;
+        lastRealAudioAt = now;
+        useReal = true;
+      } else if (realAudioSeen && (now - lastRealAudioAt) < 4000) {
+        useReal = true;
+      } else if ((now - lastRealAudioAt) >= 4000) {
+        // Stale or switched Space audio element: drop it so ensureAudioTap() latches onto the active Space.
+        analyser = null;
+        freqData = null;
+        tappedMedia = null;
+        realAudioSeen = false;
+      }
     }
     var x0 = W * 0.23, wTot = W * 0.54;
     var base = L.stageBack - 4;
