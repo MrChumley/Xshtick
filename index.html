@@ -1,0 +1,1115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Xshtick · X Spaces Stage</title>
+<style>
+  :root {
+    --bg: #0d0710;
+    --panel: rgba(22, 14, 26, 0.94);
+    --panel2: #241829;
+    --line: #3b2a40;
+    --text: #f4e9dc;
+    --muted: #b6a3ad;
+    --gold: #e2b25a;
+    --red: #c8324a;
+    --green: #4fd18b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: manipulation; cursor: pointer; }
+
+  #topbar { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; align-items: center;
+    pointer-events: none; z-index: 3; }
+  .pill { background: rgba(10, 6, 12, 0.62); border: 1px solid rgba(226, 178, 90, 0.35); border-radius: 999px;
+    padding: 5px 12px; font-size: 13px; color: var(--text); display: flex; gap: 7px; align-items: center; white-space: nowrap; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #777; display: inline-block; }
+  .dot.on { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot.demo { background: var(--gold); box-shadow: 0 0 8px var(--gold); }
+
+  #drawerToggle { position: fixed; right: 12px; bottom: 12px; z-index: 6; border-radius: 999px; padding: 10px 16px;
+    background: var(--panel); color: var(--text); border: 1px solid var(--gold); font-size: 14px; cursor: pointer; }
+
+  #drawer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: var(--panel);
+    border-top: 1px solid var(--line); padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    max-height: 62vh; overflow-y: auto; transition: transform 0.25s ease; backdrop-filter: blur(6px); }
+  #drawer.hidden { transform: translateY(105%); }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0; }
+  .row + .row { border-top: 1px dashed rgba(255,255,255,0.07); padding-top: 8px; }
+  .lbl { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-right: 2px; }
+  button, select, input { font: inherit; font-size: 14px; }
+  button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 10px;
+    padding: 8px 12px; cursor: pointer; min-height: 38px; }
+  button:hover { border-color: var(--gold); }
+  button.primary { background: #7a1f33; border-color: #a83a50; }
+  button.primary.on { background: #2d5a3f; border-color: #3f8a5c; }
+  button.active { background: #5a3d12; border-color: var(--gold); color: #ffe6b0; }
+  button.emoji { font-size: 20px; padding: 4px 10px; }
+  button.small { padding: 4px 8px; min-height: 28px; font-size: 12px; }
+  input[type=text] { background: #120b16; color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; min-height: 38px; }
+  input[type=range] { accent-color: var(--gold); width: 130px; }
+  #handleInput { width: 130px; }
+  #imgInput { width: 190px; }
+  .meter { width: 120px; height: 10px; background: #120b16; border: 1px solid var(--line); border-radius: 6px; position: relative; overflow: hidden; }
+  .meter > i { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, #4fd18b, #e2b25a, #e2554a); }
+  .meter > b { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; opacity: 0.8; }
+  #statusText { font-size: 13px; color: var(--muted); }
+  #note { font-size: 13px; color: #ffd28a; margin: 4px 0 0; display: none; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; background: #120b16; border: 1px solid var(--line); border-radius: 999px; padding: 3px 4px 3px 10px; font-size: 13px; }
+  .chip.talking { border-color: var(--gold); }
+  .chip span.name { cursor: pointer; }
+  .hint { font-size: 12px; color: var(--muted); }
+  .spacer { flex: 1; }
+  @media (max-width: 640px) {
+    button { padding: 7px 9px; font-size: 13px; }
+    .meter { width: 80px; }
+    #imgInput { width: 140px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<div id="topbar">
+  <div class="pill"><span class="dot" id="topDot"></span><span id="topStatus">Demo Groove</span></div>
+  <div class="pill" id="topSpeaker">🎙 —</div>
+</div>
+
+<button id="drawerToggle" type="button">🎛 Controls</button>
+
+<div id="drawer">
+  <div class="row">
+    <button id="connectBtn" class="primary" type="button">🔊 Connect Space Tab Audio</button>
+    <button id="monitorBtn" type="button" title="Fallback for browsers that can't share tab audio (e.g. Firefox): pick a 'Monitor of …' input">🎚 Use Speaker Monitor</button>
+    <span class="dot" id="audioDot"></span><span id="statusText">Audio: not connected</span>
+    <div class="meter" title="Live audio level"><i id="meterFill"></i><b id="meterGate"></b></div>
+    <label class="hint">Sensitivity <input id="sens" type="range" min="0" max="100" value="55"></label>
+    <span class="spacer"></span>
+    <button id="hideBtn" class="small" type="button">▼ Hide</button>
+  </div>
+  <p id="note"></p>
+
+  <div class="row">
+    <span class="lbl">Mode</span>
+    <button class="modeBtn" data-mode="live" type="button">Live Audio</button>
+    <button class="modeBtn" data-mode="demo" type="button">Demo Groove</button>
+    <button class="modeBtn" data-mode="manual" type="button">Manual</button>
+    <button id="manualTalkBtn" type="button" title="Manual mode: hold the current speaker as talking (or hold Space)">🗣 Talking: off</button>
+    <span class="spacer"></span>
+    <button id="add15" type="button">+15s Talk Time</button>
+    <button id="resetBtn" type="button">↺ Reset Timer</button>
+    <button id="pauseBtn" type="button">⏸ Pause</button>
+  </div>
+
+  <div class="row">
+    <span class="lbl">React</span>
+    <button class="emoji" data-emoji="😂" type="button">😂</button>
+    <button class="emoji" data-emoji="👏" type="button">👏</button>
+    <button class="emoji" data-emoji="🔥" type="button">🔥</button>
+    <button class="emoji" data-emoji="❤️" type="button">❤️</button>
+    <span class="spacer"></span>
+    <span class="lbl">Add</span>
+    <input id="handleInput" type="text" placeholder="@handle" autocomplete="off" spellcheck="false">
+    <input id="imgInput" type="text" placeholder="image URL (optional)" autocomplete="off" spellcheck="false">
+    <button id="addStage" type="button">+ Stage</button>
+    <button id="addCrowd" type="button">+ Crowd</button>
+  </div>
+
+  <div class="row">
+    <span class="lbl">Stage</span><div class="chips" id="stageChips"></div>
+  </div>
+  <div class="row">
+    <span class="lbl">Crowd</span><div class="chips" id="crowdChips"></div>
+    <span class="spacer"></span>
+    <span class="hint">Click a stage figure or press 1–9 to pick who's talking · H hides controls</span>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------------- setup
+  var canvas = document.getElementById('stage');
+  var ctx = canvas.getContext('2d');
+  var bg = document.createElement('canvas');
+  var bgCtx = bg.getContext('2d');
+
+  var W = 0, H = 0, VH = 0, DPR = 1;
+  var L = {}; // layout, recomputed on resize
+
+  var FRAME_MS = 1000 / 30;
+  var MAX_STAGE = 9;
+  var BREATH_GRACE = 2.5; // seconds of quiet allowed before talk time resets (live mode)
+
+  var EMOJIS = ['😂', '👏', '🔥', '❤️'];
+
+  var state = {
+    mode: 'demo',          // live | demo | manual
+    paused: false,
+    stage: [],
+    crowd: [],
+    active: 0,
+    talkTime: 0,
+    silence: 0,
+    manualTalk: false,
+    spaceHeld: false,
+    level: 0,              // smoothed 0..1 visual level
+    rawLevel: 0,
+    gate: 0.03,
+    speaking: false,
+    audioConnected: false,
+    audioKind: '',
+    reactions: [],
+    nextAutoReact: 3,
+    time: 0,
+    nextId: 1
+  };
+
+  // ---------------------------------------------------------------- people
+  function hashStr(s) {
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+
+  function cleanHandle(h) {
+    h = (h || '').trim();
+    h = h.replace(/^https?:\/\/(www\.)?(x|twitter)\.com\//i, '');
+    h = h.replace(/^@/, '').split(/[\/?#]/)[0];
+    return h.replace(/[^A-Za-z0-9_]/g, '').slice(0, 30);
+  }
+
+  function makePerson(handle, imgUrl, label) {
+    var p = {
+      id: state.nextId++,
+      handle: handle,
+      label: label || handle,
+      imgUrl: imgUrl || '',
+      img: null,
+      imgOk: false,
+      hue: hashStr(handle || label || 'x') % 360,
+      phase: Math.random() * Math.PI * 2,
+      x: 0, y: 0, r: 20, scale: 1
+    };
+    loadImage(p);
+    return p;
+  }
+
+  function loadImage(p) {
+    p.imgOk = false;
+    p.img = null;
+    var src = p.imgUrl || (p.handle ? 'https://unavatar.io/x/' + encodeURIComponent(p.handle) + '?fallback=false' : '');
+    if (!src) return;
+    var img = new Image();
+    img.decoding = 'async';
+    img.onload = function () { if (img.naturalWidth > 1) { p.img = img; p.imgOk = true; } };
+    img.onerror = function () { p.imgOk = false; };
+    img.src = src;
+  }
+
+  function initials(p) {
+    var s = (p.label || p.handle || '?').replace(/^@/, '');
+    var parts = s.split(/[\s_]+/).filter(Boolean);
+    var t = parts.length > 1 ? parts[0][0] + parts[1][0] : s.slice(0, 2);
+    return t.toUpperCase();
+  }
+
+  // Demo cast (original placeholder names; real handles can be added from the drawer)
+  function seedDemo() {
+    var stageNames = ['Host', 'Comet', 'Pickles'];
+    var crowdNames = ['Mo', 'Ziggy', 'Bean', 'Nova', 'Tofu', 'Pip', 'Lulu', 'Gus', 'Dot', 'Rex', 'Mimi', 'Otis', 'Fig', 'Jojo'];
+    stageNames.forEach(function (n) { state.stage.push(makePerson('', '', n)); });
+    crowdNames.forEach(function (n) { state.crowd.push(makePerson('', '', n)); });
+  }
+
+  // ---------------------------------------------------------------- layout
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+    W = window.innerWidth; VH = window.innerHeight;
+    var dr = document.getElementById('drawer');
+    var inset = (dr && !dr.classList.contains('hidden')) ? Math.min(dr.offsetHeight, VH * 0.62) : 0;
+    H = VH - inset; // keep the audience above the controls drawer while it is open
+    canvas.style.height = H + 'px';
+    canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+    bg.width = canvas.width; bg.height = canvas.height;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    bgCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    var portrait = H > W * 1.1;
+    L.stageTop = H * (portrait ? 0.50 : 0.56);        // front lip of the stage floor
+    L.stageBack = H * (portrait ? 0.43 : 0.48);       // back of the stage floor
+    L.curtainW = Math.max(40, W * (portrait ? 0.10 : 0.13));
+    L.trussY = H * 0.07;
+    L.stageScale = Math.max(0.55, Math.min(1.35, Math.min(W / 1100, H / 680)));
+    L.crowdScale = L.stageScale * 0.72;
+    renderBackdrop();
+  }
+
+  function renderBackdrop() {
+    var c = bgCtx;
+    c.clearRect(0, 0, W, H);
+
+    // deep theater wall
+    var wall = c.createLinearGradient(0, 0, 0, H);
+    wall.addColorStop(0, '#1a0a1c');
+    wall.addColorStop(0.55, '#2a0f22');
+    wall.addColorStop(1, '#120710');
+    c.fillStyle = wall;
+    c.fillRect(0, 0, W, H);
+
+    // back wall paneling behind the stage
+    c.fillStyle = 'rgba(255, 190, 120, 0.035)';
+    for (var px = L.curtainW; px < W - L.curtainW; px += 70) c.fillRect(px, L.trussY + 20, 2, L.stageBack - L.trussY);
+
+    // equalizer backdrop panel (bars themselves are dynamic)
+    c.fillStyle = 'rgba(0,0,0,0.18)';
+    roundRect(c, W * 0.22, L.stageBack - H * 0.30, W * 0.56, H * 0.26, 14);
+    c.fill();
+
+    // wooden stage platform
+    var floor = c.createLinearGradient(0, L.stageBack, 0, L.stageTop + H * 0.05);
+    floor.addColorStop(0, '#5a3418');
+    floor.addColorStop(0.5, '#7a4a22');
+    floor.addColorStop(1, '#4a2a12');
+    c.fillStyle = floor;
+    c.beginPath();
+    c.moveTo(L.curtainW * 0.55, L.stageBack);
+    c.lineTo(W - L.curtainW * 0.55, L.stageBack);
+    c.lineTo(W - L.curtainW * 0.15, L.stageTop);
+    c.lineTo(L.curtainW * 0.15, L.stageTop);
+    c.closePath();
+    c.fill();
+    // floor boards
+    c.strokeStyle = 'rgba(0,0,0,0.18)';
+    c.lineWidth = 1;
+    for (var bx = L.curtainW * 0.3; bx < W - L.curtainW * 0.3; bx += 56) {
+      c.beginPath(); c.moveTo(bx, L.stageBack); c.lineTo(bx - 6, L.stageTop); c.stroke();
+    }
+
+    // stage front face
+    var frontH = H * 0.045;
+    var face = c.createLinearGradient(0, L.stageTop, 0, L.stageTop + frontH);
+    face.addColorStop(0, '#3a1d0e');
+    face.addColorStop(1, '#1e0e07');
+    c.fillStyle = face;
+    c.fillRect(L.curtainW * 0.15, L.stageTop, W - L.curtainW * 0.3, frontH);
+
+    // gold rim highlight
+    c.strokeStyle = '#e2b25a';
+    c.lineWidth = 3;
+    c.shadowColor = 'rgba(226,178,90,0.6)';
+    c.shadowBlur = 8;
+    c.beginPath();
+    c.moveTo(L.curtainW * 0.15, L.stageTop + 1);
+    c.lineTo(W - L.curtainW * 0.15, L.stageTop + 1);
+    c.stroke();
+    c.shadowBlur = 0;
+
+    // audience floor
+    var aud = c.createLinearGradient(0, L.stageTop + frontH, 0, H);
+    aud.addColorStop(0, '#1a0c14');
+    aud.addColorStop(1, '#0a0509');
+    c.fillStyle = aud;
+    c.fillRect(0, L.stageTop + frontH, W, H);
+
+    // velvet curtains
+    drawCurtain(c, 0, L.curtainW, false);
+    drawCurtain(c, W - L.curtainW, L.curtainW, true);
+    // top valance
+    var val = c.createLinearGradient(0, 0, 0, H * 0.09);
+    val.addColorStop(0, '#5a0d1c');
+    val.addColorStop(1, '#8e1830');
+    c.fillStyle = val;
+    c.beginPath();
+    c.moveTo(0, 0); c.lineTo(W, 0); c.lineTo(W, H * 0.045);
+    for (var vx = W; vx > 0; vx -= 40) c.quadraticCurveTo(vx - 20, H * 0.095, vx - 40, H * 0.045);
+    c.closePath();
+    c.fill();
+
+    // overhead truss bar
+    c.fillStyle = '#2b2b30';
+    c.fillRect(L.curtainW * 0.6, L.trussY, W - L.curtainW * 1.2, 7);
+    c.fillStyle = '#44444c';
+    c.fillRect(L.curtainW * 0.6, L.trussY, W - L.curtainW * 1.2, 2);
+    c.strokeStyle = '#555';
+    c.lineWidth = 1;
+    for (var tx = L.curtainW * 0.6; tx < W - L.curtainW * 0.6 - 14; tx += 18) {
+      c.beginPath(); c.moveTo(tx, L.trussY + 7); c.lineTo(tx + 14, L.trussY); c.stroke();
+    }
+    // lamp housings
+    for (var k = 0; k < 5; k++) {
+      var lx = W * (0.2 + 0.15 * k);
+      c.fillStyle = '#1a1a1e';
+      roundRect(c, lx - 11, L.trussY + 7, 22, 16, 4); c.fill();
+      c.fillStyle = '#ffe1a8';
+      c.fillRect(lx - 7, L.trussY + 21, 14, 3);
+    }
+
+    // watermark
+    c.fillStyle = 'rgba(255, 230, 190, 0.28)';
+    c.font = '600 12px system-ui, sans-serif';
+    c.textAlign = 'right';
+    c.fillText('XSHTICK · 30 FPS', W - L.curtainW - 12, H - 10);
+    c.textAlign = 'left';
+  }
+
+  function drawCurtain(c, x, w, right) {
+    var g = c.createLinearGradient(x, 0, x + w, 0);
+    if (!right) { g.addColorStop(0, '#4a0a18'); g.addColorStop(0.5, '#8c1730'); g.addColorStop(1, '#3c0814'); }
+    else { g.addColorStop(0, '#3c0814'); g.addColorStop(0.5, '#8c1730'); g.addColorStop(1, '#4a0a18'); }
+    c.fillStyle = g;
+    c.fillRect(x, 0, w, L.stageTop + H * 0.05);
+    // folds
+    var folds = 5;
+    for (var i = 0; i < folds; i++) {
+      var fx = x + (i + 0.5) * (w / folds);
+      var fg = c.createLinearGradient(fx - w / folds / 2, 0, fx + w / folds / 2, 0);
+      fg.addColorStop(0, 'rgba(0,0,0,0.35)');
+      fg.addColorStop(0.5, 'rgba(255,120,140,0.12)');
+      fg.addColorStop(1, 'rgba(0,0,0,0.35)');
+      c.fillStyle = fg;
+      c.fillRect(fx - w / folds / 2, 0, w / folds, L.stageTop + H * 0.05);
+    }
+    // tie-back curve toward the inner edge
+    c.fillStyle = 'rgba(0,0,0,0.25)';
+    c.beginPath();
+    if (!right) { c.moveTo(x + w, L.stageTop * 0.55); c.quadraticCurveTo(x + w * 0.6, L.stageTop * 0.7, x + w, L.stageTop * 0.85); }
+    else { c.moveTo(x, L.stageTop * 0.55); c.quadraticCurveTo(x + w * 0.4, L.stageTop * 0.7, x, L.stageTop * 0.85); }
+    c.fill();
+    // gold tassel band
+    c.fillStyle = '#c99a45';
+    c.fillRect(x, L.stageTop * 0.62, w, 4);
+  }
+
+  function roundRect(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+
+  // ---------------------------------------------------------------- audio
+  var audio = { ctx: null, analyser: null, src: null, stream: null, time: null, freq: null };
+
+  function ensureCtx() {
+    if (!audio.ctx) {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      audio.ctx = new AC();
+      audio.analyser = audio.ctx.createAnalyser();
+      audio.analyser.fftSize = 1024;
+      audio.analyser.smoothingTimeConstant = 0.6;
+      audio.time = new Uint8Array(audio.analyser.fftSize);
+      audio.freq = new Uint8Array(audio.analyser.frequencyBinCount);
+    }
+    if (audio.ctx.state === 'suspended') audio.ctx.resume();
+  }
+
+  function attachStream(stream, kind) {
+    ensureCtx();
+    detachAudio(false);
+    audio.stream = stream;
+    audio.src = audio.ctx.createMediaStreamSource(stream);
+    audio.src.connect(audio.analyser);
+    // deliberately NOT connected to ctx.destination: the X tab plays the sound, we only watch levels
+    var tracks = stream.getAudioTracks();
+    tracks.forEach(function (t) {
+      t.addEventListener('ended', function () { onAudioEnded(); });
+    });
+    stream.getVideoTracks().forEach(function (t) { t.addEventListener('ended', function () { if (!tracks.some(function (a) { return a.readyState === 'live'; })) onAudioEnded(); }); });
+    state.audioConnected = true;
+    state.audioKind = kind;
+    setMode('live');
+    setStatus('Audio: connected (' + kind + ')', true);
+    connectBtn.classList.add('on');
+    connectBtn.textContent = '⏹ Disconnect Audio';
+    hideNote();
+  }
+
+  function detachAudio(updateUi) {
+    if (audio.src) { try { audio.src.disconnect(); } catch (e) {} audio.src = null; }
+    if (audio.stream) { audio.stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} }); audio.stream = null; }
+    state.audioConnected = false;
+    state.audioKind = '';
+    if (updateUi !== false) {
+      connectBtn.classList.remove('on');
+      connectBtn.textContent = '🔊 Connect Space Tab Audio';
+      setStatus('Audio: not connected', false);
+    }
+  }
+
+  function onAudioEnded() {
+    detachAudio(true);
+    showNote('The shared audio stopped. Click "Connect Space Tab Audio" to reconnect, or use Demo / Manual mode.');
+  }
+
+  function connectTabAudio() {
+    if (state.audioConnected) { detachAudio(true); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      showNote('This browser can\'t share tab audio. Demo and Manual modes still work' +
+        (navigator.mediaDevices && navigator.mediaDevices.getUserMedia ? ', or try "Use Speaker Monitor".' : '.'));
+      return;
+    }
+    navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    }).then(function (stream) {
+      // stop video right away: we only need the sound, so no video decoding cost
+      stream.getVideoTracks().forEach(function (t) { t.stop(); stream.removeTrack(t); });
+      if (stream.getAudioTracks().length === 0) {
+        stream.getTracks().forEach(function (t) { t.stop(); });
+        showNote('No audio came through. In the share picker, choose the X Space tab and turn on "Share tab audio", then try again. ' +
+          'If your browser has no "Share tab audio" option (Firefox doesn\'t), use "Use Speaker Monitor" instead.');
+        return;
+      }
+      attachStream(stream, 'tab');
+    }).catch(function (err) {
+      if (err && err.name === 'NotAllowedError') showNote('Tab sharing was cancelled. Click "Connect Space Tab Audio" whenever you\'re ready.');
+      else showNote('Couldn\'t start tab audio capture' + (err && err.message ? ': ' + err.message : '') + '. Demo and Manual modes still work.');
+    });
+  }
+
+  function connectMonitor() {
+    if (state.audioConnected) { detachAudio(true); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showNote('This browser can\'t open an audio input. Demo and Manual modes still work.');
+      return;
+    }
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
+      .then(function (first) {
+        return navigator.mediaDevices.enumerateDevices().then(function (devs) {
+          var inputs = devs.filter(function (d) { return d.kind === 'audioinput'; });
+          var mon = inputs.filter(function (d) { return /monitor/i.test(d.label); });
+          if (mon.length === 0) {
+            attachStream(first, 'mic input');
+            showNote('No "Monitor" input was found, so this is using the default input (probably your microphone). ' +
+              'It will still react to sound in the room.');
+            return;
+          }
+          var firstTrack = first.getAudioTracks()[0];
+          var firstLabel = (firstTrack && firstTrack.label) || '';
+          if (/monitor/i.test(firstLabel)) { attachStream(first, 'speaker monitor'); return; }
+          var pick = mon.filter(function (d) { return /hdmi|displayport|digital/i.test(d.label); })[0] || mon[0];
+          var current = firstTrack && firstTrack.getSettings ? firstTrack.getSettings().deviceId : null;
+          if (current === pick.deviceId) { attachStream(first, 'speaker monitor'); return; }
+          first.getTracks().forEach(function (t) { t.stop(); });
+          return navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: pick.deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
+            .then(function (s) { attachStream(s, 'speaker monitor'); });
+        });
+      }).catch(function (err) {
+        showNote('Couldn\'t open the speaker monitor' + (err && err.name === 'NotAllowedError' ? ' (permission was declined)' : '') + '. Demo and Manual modes still work.');
+      });
+  }
+
+  function readAudio() {
+    if (!state.audioConnected || !audio.analyser) return 0;
+    audio.analyser.getByteTimeDomainData(audio.time);
+    var sum = 0;
+    for (var i = 0; i < audio.time.length; i++) {
+      var v = (audio.time[i] - 128) / 128;
+      sum += v * v;
+    }
+    var rms = Math.sqrt(sum / audio.time.length);
+    return Math.min(1, rms * 3.2); // scale typical speech RMS into ~0..1
+  }
+
+  // ---------------------------------------------------------------- update
+  function demoLevel(t) {
+    // speech-like envelope with short pauses
+    var phrase = Math.sin(t * 0.45) * 0.5 + 0.5;
+    if (phrase < 0.18) return 0.005;
+    var syl = Math.abs(Math.sin(t * 7.3)) * 0.6 + Math.abs(Math.sin(t * 3.1 + 1)) * 0.4;
+    return 0.08 + syl * 0.32 * phrase;
+  }
+
+  function update(dt) {
+    state.time += dt;
+    var t = state.time;
+    var target;
+    if (state.mode === 'demo') target = demoLevel(t);
+    else if (state.audioConnected) target = readAudio();
+    else if (state.mode === 'manual' && manualTalking()) target = 0.25 + 0.15 * Math.abs(Math.sin(t * 6));
+    else target = 0;
+    state.rawLevel = target;
+    // fast attack, slower release
+    var k = target > state.level ? 0.55 : 0.18;
+    state.level += (target - state.level) * k;
+
+    var voice;
+    if (state.mode === 'demo') voice = target > 0.02;
+    else if (state.mode === 'manual') voice = manualTalking();
+    else voice = state.audioConnected && state.level > state.gate;
+    if (state.paused) voice = false;
+    state.speaking = voice;
+
+    if (!state.paused) {
+      if (state.mode === 'live') {
+        if (voice) { state.talkTime += dt; state.silence = 0; }
+        else {
+          state.silence += dt;
+          if (state.silence > BREATH_GRACE) state.talkTime = 0;
+        }
+      } else {
+        if (voice) state.talkTime += dt;
+      }
+    }
+
+    // reactions
+    updateReactions(dt, voice);
+  }
+
+  function manualTalking() { return state.manualTalk || state.spaceHeld; }
+
+  function waveState() {
+    if (state.talkTime >= 60) return 2;
+    if (state.talkTime >= 30) return 1;
+    return 0;
+  }
+
+  function updateReactions(dt, voice) {
+    var rs = state.reactions;
+    for (var i = rs.length - 1; i >= 0; i--) {
+      var r = rs[i];
+      r.life += dt;
+      r.y -= r.vy * dt;
+      r.x += Math.sin(r.life * 3 + r.ph) * 18 * dt;
+      if (r.life > r.max) rs.splice(i, 1);
+    }
+    state.nextAutoReact -= dt;
+    if (state.nextAutoReact <= 0) {
+      state.nextAutoReact = 2.5 + Math.random() * 4;
+      if (voice && state.crowd.length && Math.random() < 0.8) spawnReaction(EMOJIS[Math.floor(Math.random() * EMOJIS.length)]);
+    }
+  }
+
+  function spawnReaction(emoji, fromIndex) {
+    if (state.reactions.length > 40) state.reactions.shift();
+    var n = state.crowd.length;
+    var idx = fromIndex != null ? fromIndex : Math.floor(Math.random() * Math.max(1, n));
+    var p = n ? state.crowd[idx % n] : null;
+    var x = p ? p.x : W * (0.2 + Math.random() * 0.6);
+    var y = p ? p.y - p.r * 3 : H * 0.85;
+    state.reactions.push({ emoji: emoji, x: x, y: y, vy: 40 + Math.random() * 30, life: 0, max: 2.6 + Math.random(), ph: Math.random() * 6 });
+  }
+
+  // ---------------------------------------------------------------- drawing
+  function placeStage() {
+    var n = state.stage.length;
+    var left = L.curtainW + W * 0.06, right = W - L.curtainW - W * 0.06;
+    for (var i = 0; i < n; i++) {
+      var p = state.stage[i];
+      p.x = n === 1 ? W / 2 : left + (right - left) * (i + 0.5) / n;
+      p.y = L.stageTop - 8 * L.stageScale;
+      p.scale = L.stageScale * (n > 6 ? 0.8 : n > 4 ? 0.9 : 1);
+      p.r = 26 * p.scale;
+    }
+  }
+
+  function placeCrowd() {
+    var n = state.crowd.length;
+    var rows = n > 6 ? 2 : 1;
+    var perRow = Math.ceil(n / rows);
+    var top = L.stageTop + H * 0.045;
+    var avail = H - top;
+    for (var i = 0; i < n; i++) {
+      var p = state.crowd[i];
+      var row = rows === 1 ? 1 : (i < perRow ? 0 : 1);
+      var j = row === 0 ? i : i - perRow;
+      var count = row === 0 ? Math.min(perRow, n) : n - perRow;
+      var sc = L.crowdScale * (row === 0 ? 0.85 : 1);
+      p.scale = sc;
+      p.r = 22 * sc;
+      var margin = W * 0.06;
+      var off = row === 0 ? 0.5 : 0;
+      p.x = margin + (W - margin * 2) * (j + 0.5 + off * 0.0) / count + (row === 0 ? (W - margin * 2) / count * 0.0 : 0);
+      if (row === 0 && count > 1) p.x += (W - margin * 2) / count * 0.5 * (count === perRow ? 0 : 0);
+      p.y = row === 0 ? top + avail * 0.50 : top + avail * 0.93;
+      p.row = row;
+    }
+    // stagger back row between front row figures
+    if (rows === 2) {
+      var back = state.crowd.slice(0, perRow);
+      var cnt = back.length;
+      for (var b = 0; b < cnt; b++) back[b].x = W * 0.06 + (W * 0.88) * (b + 1) / (cnt + 1);
+    }
+  }
+
+  function draw() {
+    ctx.drawImage(bg, 0, 0, W, H);
+    placeStage();
+    placeCrowd();
+    drawEqualizer();
+    drawSpotlight();
+
+    // crowd back row first
+    var i;
+    for (i = 0; i < state.crowd.length; i++) if (state.crowd[i].row === 0) drawCrowdFigure(state.crowd[i]);
+    for (i = 0; i < state.crowd.length; i++) if (state.crowd[i].row !== 0) drawCrowdFigure(state.crowd[i]);
+
+    for (i = 0; i < state.stage.length; i++) drawStageFigure(state.stage[i], i === state.active);
+
+    drawReactions();
+  }
+
+  var EQ_N = 28;
+  var eqVals = new Float32Array(EQ_N);
+  function drawEqualizer() {
+    var x0 = W * 0.23, wTot = W * 0.54;
+    var base = L.stageBack - 4;
+    var maxH = H * 0.22;
+    var bw = wTot / EQ_N;
+    var live = state.audioConnected && state.mode !== 'demo';
+    if (live) audio.analyser.getByteFrequencyData(audio.freq);
+    for (var i = 0; i < EQ_N; i++) {
+      var v;
+      if (live) {
+        var bin = 2 + Math.floor(i * (audio.freq.length * 0.35) / EQ_N);
+        v = audio.freq[bin] / 255;
+      } else {
+        v = (0.25 + 0.75 * Math.abs(Math.sin(state.time * (1.5 + i * 0.13) + i))) * Math.min(1, state.level * 3.2);
+      }
+      eqVals[i] += (v - eqVals[i]) * 0.35;
+      var h = Math.max(2, eqVals[i] * maxH);
+      ctx.fillStyle = 'rgba(226, 140, 90,' + (0.10 + 0.22 * eqVals[i]).toFixed(3) + ')';
+      ctx.fillRect(x0 + i * bw + 2, base - h, bw - 4, h);
+    }
+  }
+
+  function drawSpotlight() {
+    var p = state.stage[state.active];
+    if (!p) return;
+    var sx = p.x, sy = L.trussY + 22;
+    var bright = 0.10 + Math.min(1, state.level * 2.5) * (state.speaking ? 0.22 : 0.08);
+    var spread = 70 * p.scale + 30;
+    var g = ctx.createLinearGradient(0, sy, 0, p.y);
+    g.addColorStop(0, 'rgba(255, 220, 160,' + (bright * 1.3).toFixed(3) + ')');
+    g.addColorStop(1, 'rgba(255, 200, 130,' + (bright * 0.35).toFixed(3) + ')');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(sx - 12, sy);
+    ctx.lineTo(sx + 12, sy);
+    ctx.lineTo(p.x + spread, p.y + 4);
+    ctx.lineTo(p.x - spread, p.y + 4);
+    ctx.closePath();
+    ctx.fill();
+    // pool of light on the floor
+    ctx.fillStyle = 'rgba(255, 215, 150,' + (bright * 0.9).toFixed(3) + ')';
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y + 2, spread, 12 * p.scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawHead(p, cx, cy, r, ring) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    if (p.imgOk && p.img) {
+      var iw = p.img.naturalWidth, ih = p.img.naturalHeight;
+      var s = Math.max((r * 2) / iw, (r * 2) / ih);
+      ctx.drawImage(p.img, cx - iw * s / 2, cy - ih * s / 2, iw * s, ih * s);
+    } else {
+      var g = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+      g.addColorStop(0, 'hsl(' + p.hue + ', 75%, 58%)');
+      g.addColorStop(1, 'hsl(' + ((p.hue + 50) % 360) + ', 70%, 38%)');
+      ctx.fillStyle = g;
+      ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.font = '700 ' + Math.round(r * 0.85) + 'px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(initials(p), cx, cy + r * 0.04);
+    }
+    ctx.restore();
+    ctx.lineWidth = ring ? 3 : 2;
+    ctx.strokeStyle = ring ? '#ffd36b' : 'rgba(255, 240, 220, 0.75)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  function drawArms(cx, shY, s, t, talking, wave, limb) {
+    var upper = 19 * s, fore = 21 * s;
+    ctx.strokeStyle = limb;
+    ctx.lineWidth = 3.2 * s;
+    ctx.lineCap = 'round';
+    // side: -1 left, +1 right. ua = upper-arm angle from straight down (outward positive)
+    function arm(side, ua, fa) {
+      var ex = cx + side * Math.sin(ua) * upper, ey = shY + Math.cos(ua) * upper;
+      var hx = ex + side * Math.sin(fa) * fore, hy = ey + Math.cos(fa) * fore;
+      ctx.beginPath();
+      ctx.moveTo(cx, shY); ctx.lineTo(ex, ey); ctx.lineTo(hx, hy);
+      ctx.stroke();
+      if (wave >= 1) { // little hand
+        ctx.fillStyle = limb;
+        ctx.beginPath(); ctx.arc(hx, hy, 2.6 * s, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    var gesture = talking ? Math.sin(t * 5) * 0.25 : Math.sin(t * 1.2) * 0.05;
+    var lUA = 0.5, lFA = 0.15 + gesture * 0.3;
+    var rUA = 0.45, rFA = 0.2 + gesture;
+    if (wave >= 1) { rUA = 1.35; rFA = 2.95 + Math.sin(t * 10) * 0.38; }     // right arm up, waving
+    if (wave >= 2) { lUA = 1.35; lFA = 2.95 + Math.sin(t * 11 + 1) * 0.42; } // both arms up, waving wildly
+    arm(-1, lUA, lFA);
+    arm(1, rUA, rFA);
+  }
+
+  function drawStageFigure(p, active) {
+    var s = p.scale, r = p.r;
+    var t = state.time + p.phase;
+    var talking = active && state.speaking;
+    var wave = active ? waveState() : 0;
+    var bob = Math.sin(t * 1.6) * 1.5 * s + (talking ? Math.sin(t * 9) * 2.2 * s : 0);
+
+    var feetY = p.y;
+    var hipY = feetY - 46 * s + bob * 0.4;
+    var shoulderY = hipY - 40 * s;
+    var headCy = shoulderY - r - 4 * s + bob;
+    var cx = p.x;
+
+    // floor shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath();
+    ctx.ellipse(cx, feetY + 2, 26 * s, 6 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // mic stand beside speaker
+    var mx = cx + 40 * s;
+    ctx.strokeStyle = '#9a9aa4';
+    ctx.lineWidth = 2 * s;
+    ctx.beginPath(); ctx.moveTo(mx, feetY); ctx.lineTo(mx, headCy + r * 0.6); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(mx - 9 * s, feetY); ctx.lineTo(mx + 9 * s, feetY); ctx.stroke();
+    ctx.fillStyle = talking ? '#ffd36b' : '#55555e';
+    ctx.beginPath(); ctx.ellipse(mx, headCy + r * 0.45, 4.5 * s, 7 * s, 0, 0, Math.PI * 2); ctx.fill();
+
+    var limb = active ? '#fff1dc' : '#e6d6c4';
+    ctx.strokeStyle = limb;
+    ctx.lineWidth = 3.2 * s;
+    ctx.lineCap = 'round';
+
+    // legs
+    ctx.beginPath();
+    ctx.moveTo(cx, hipY); ctx.lineTo(cx - 14 * s, feetY);
+    ctx.moveTo(cx, hipY); ctx.lineTo(cx + 14 * s, feetY);
+    // body
+    ctx.moveTo(cx, hipY); ctx.lineTo(cx, shoulderY + bob * 0.5);
+    ctx.stroke();
+
+    var shY = shoulderY + 6 * s + bob * 0.5;
+    drawArms(cx, shY, s, t, talking, wave, limb);
+
+    drawHead(p, cx, headCy, r, active);
+    // redraw arms on top so raised, waving hands show beside the PFP head
+    drawArms(cx, shY, s, t, talking, wave, limb);
+
+    if (talking) drawSpeechArcs(cx, headCy, r, s);
+
+    // labels
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.font = '600 ' + Math.round(13 * Math.max(0.8, s)) + 'px system-ui, sans-serif';
+    ctx.fillStyle = active ? '#ffe2a0' : 'rgba(240, 225, 210, 0.75)';
+    ctx.fillText(p.handle ? '@' + p.handle : p.label, cx, feetY + 8);
+    if (active) {
+      var ws = wave === 2 ? 'both arms!' : wave === 1 ? '1 arm' : 'talking';
+      var txt = fmtTime(state.talkTime) + ' · ' + (state.paused ? 'paused' : ws);
+      ctx.font = '700 ' + Math.round(12 * Math.max(0.8, s)) + 'px system-ui, sans-serif';
+      var tw = ctx.measureText(txt).width + 14;
+      var ly = headCy - r - 26;
+      ctx.fillStyle = 'rgba(10, 6, 12, 0.7)';
+      roundRect(ctx, cx - tw / 2, ly, tw, 19, 9); ctx.fill();
+      ctx.strokeStyle = 'rgba(226,178,90,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = wave === 2 ? '#ff9a6b' : '#ffd98a';
+      ctx.fillText(txt, cx, ly + 3);
+    }
+    p.headCy = headCy;
+  }
+
+  function drawSpeechArcs(cx, cy, r, s) {
+    var lvl = Math.min(1, state.level * 2.6 + 0.15);
+    var ox = cx + r * 0.75, oy = cy + r * 0.35;
+    ctx.lineCap = 'round';
+    for (var i = 0; i < 3; i++) {
+      var pulse = (state.time * 2.2 + i * 0.33) % 1;
+      var rad = r * (0.35 + i * 0.28) + lvl * r * 0.45 + pulse * 4 * s;
+      var alpha = (0.95 - i * 0.22) * (0.55 + 0.45 * lvl) * (1 - pulse * 0.5);
+      ctx.strokeStyle = 'rgba(255, 226, 150,' + alpha.toFixed(3) + ')';
+      ctx.lineWidth = (3 - i * 0.5) * s + lvl * 1.2;
+      ctx.beginPath();
+      ctx.arc(ox, oy, rad, -Math.PI * 0.28, Math.PI * 0.28);
+      ctx.stroke();
+    }
+  }
+
+  function drawCrowdFigure(p) {
+    var s = p.scale, r = p.r;
+    var t = state.time + p.phase;
+    var groove = Math.min(1, state.level * 3);
+    var bob = Math.sin(t * (2 + groove * 4)) * (1 + groove * 3.5) * s;
+    var feetY = p.y;
+    var hipY = feetY - 30 * s;
+    var shoulderY = hipY - 26 * s;
+    var headCy = shoulderY - r - 3 * s + bob;
+    var cx = p.x + Math.sin(t * 1.3) * groove * 2 * s;
+
+    ctx.fillStyle = 'rgba(0,0,0,0.3)';
+    ctx.beginPath(); ctx.ellipse(p.x, feetY + 2, 16 * s, 4 * s, 0, 0, Math.PI * 2); ctx.fill();
+
+    ctx.strokeStyle = '#cdbfb2';
+    ctx.lineWidth = 2.4 * s;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, hipY); ctx.lineTo(cx - 9 * s, feetY);
+    ctx.moveTo(cx, hipY); ctx.lineTo(cx + 9 * s, feetY);
+    ctx.moveTo(cx, hipY); ctx.lineTo(cx, shoulderY + bob * 0.5);
+    var shY = shoulderY + 4 * s + bob * 0.5;
+    var raise = groove * 0.9;
+    var sway = Math.sin(t * 3) * 0.2 * groove;
+    ctx.moveTo(cx, shY); ctx.lineTo(cx - 18 * s * Math.sin(0.5 + raise) - sway * 6, shY + 18 * s * Math.cos(0.5 + raise));
+    ctx.moveTo(cx, shY); ctx.lineTo(cx + 18 * s * Math.sin(0.5 + raise) + sway * 6, shY + 18 * s * Math.cos(0.5 + raise));
+    ctx.stroke();
+
+    drawHead(p, cx, headCy, r, false);
+  }
+
+  function drawReactions() {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (var i = 0; i < state.reactions.length; i++) {
+      var r = state.reactions[i];
+      var a = Math.max(0, 1 - r.life / r.max);
+      ctx.globalAlpha = a;
+      ctx.font = Math.round(22 + r.life * 6) + 'px system-ui, "Apple Color Emoji", "Noto Color Emoji", sans-serif';
+      ctx.fillText(r.emoji, r.x, r.y);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function fmtTime(sec) {
+    sec = Math.floor(sec);
+    var m = Math.floor(sec / 60), s = sec % 60;
+    return m + ':' + (s < 10 ? '0' : '') + s;
+  }
+
+  // ---------------------------------------------------------------- loop (30 fps cap)
+  var lastFrame = -Infinity, fpsCount = 0, fpsLast = 0;
+  window.__xshtickFps = 0;
+  function loop(now) {
+    requestAnimationFrame(loop);
+    var elapsed = now - lastFrame;
+    if (elapsed < FRAME_MS - 1.5) return;
+    var dt = Math.min(0.1, isFinite(lastFrame) ? elapsed / 1000 : FRAME_MS / 1000);
+    lastFrame = now - (elapsed % FRAME_MS) * 0.0;
+    if (elapsed > FRAME_MS * 4) lastFrame = now;
+    update(dt);
+    draw();
+    updateHud();
+    fpsCount++;
+    if (now - fpsLast >= 1000) { window.__xshtickFps = Math.round(fpsCount * 1000 / (now - fpsLast)); fpsCount = 0; fpsLast = now; }
+  }
+
+  // ---------------------------------------------------------------- UI
+  var $ = function (id) { return document.getElementById(id); };
+  var connectBtn = $('connectBtn'), noteEl = $('note');
+  var meterFill = $('meterFill'), meterGate = $('meterGate');
+  var drawer = $('drawer');
+
+  function setStatus(text, on) {
+    $('statusText').textContent = text;
+    $('audioDot').className = 'dot' + (on ? ' on' : '');
+  }
+  function showNote(msg) { noteEl.textContent = msg; noteEl.style.display = 'block'; }
+  function hideNote() { noteEl.style.display = 'none'; }
+
+  var hudTick = 0;
+  function updateHud() {
+    meterFill.style.width = Math.round(Math.min(1, state.rawLevel) * 100) + '%';
+    meterGate.style.left = Math.round(Math.min(1, state.gate) * 100) + '%';
+    if ((hudTick++ % 5) !== 0) return;
+    var modeName = state.mode === 'live' ? 'Live Audio' : state.mode === 'demo' ? 'Demo Groove' : 'Manual';
+    $('topStatus').textContent = modeName + (state.paused ? ' · paused' : '');
+    $('topDot').className = 'dot' + (state.speaking ? (state.mode === 'demo' ? ' demo' : ' on') : '');
+    var p = state.stage[state.active];
+    $('topSpeaker').textContent = '🎙 ' + (p ? (p.handle ? '@' + p.handle : p.label) : '—') + (p ? '  ' + fmtTime(state.talkTime) : '');
+  }
+
+  function setMode(m) {
+    state.mode = m;
+    var btns = document.querySelectorAll('.modeBtn');
+    for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('active', btns[i].getAttribute('data-mode') === m);
+    $('manualTalkBtn').style.display = m === 'manual' ? '' : 'none';
+    if (m === 'live' && !state.audioConnected) showNote('Live Audio mode listens to the Space. Click "Connect Space Tab Audio" (or "Use Speaker Monitor" in Firefox). Until then, pick who\'s talking with clicks or keys 1–9 and use Manual mode.');
+    else if (m !== 'live') hideNote();
+  }
+
+  function setActive(i) {
+    if (i < 0 || i >= state.stage.length) return;
+    if (i !== state.active) { state.active = i; state.talkTime = 0; state.silence = 0; }
+    renderChips();
+  }
+
+  function renderChips() {
+    var sc = $('stageChips'), cc = $('crowdChips');
+    sc.innerHTML = ''; cc.innerHTML = '';
+    state.stage.forEach(function (p, i) {
+      var chip = document.createElement('div');
+      chip.className = 'chip' + (i === state.active ? ' talking' : '');
+      var nm = document.createElement('span');
+      nm.className = 'name';
+      nm.textContent = (i + 1) + '. ' + (p.handle ? '@' + p.handle : p.label);
+      nm.title = 'Make this speaker the one talking';
+      nm.onclick = function () { setActive(i); };
+      chip.appendChild(nm);
+      var mv = document.createElement('button');
+      mv.className = 'small'; mv.type = 'button'; mv.textContent = '↓ Crowd'; mv.title = 'Move to the crowd';
+      mv.onclick = function () { moveToCrowd(i); };
+      chip.appendChild(mv);
+      var rm = document.createElement('button');
+      rm.className = 'small'; rm.type = 'button'; rm.textContent = '✕'; rm.title = 'Remove';
+      rm.onclick = function () { removeStage(i); };
+      chip.appendChild(rm);
+      sc.appendChild(chip);
+    });
+    state.crowd.forEach(function (p, i) {
+      var chip = document.createElement('div');
+      chip.className = 'chip';
+      var nm = document.createElement('span');
+      nm.className = 'name';
+      nm.textContent = p.handle ? '@' + p.handle : p.label;
+      chip.appendChild(nm);
+      var mv = document.createElement('button');
+      mv.className = 'small'; mv.type = 'button'; mv.textContent = '↑ Stage'; mv.title = 'Move onto the stage';
+      mv.onclick = function () { moveToStage(i); };
+      chip.appendChild(mv);
+      var rm = document.createElement('button');
+      rm.className = 'small'; rm.type = 'button'; rm.textContent = '✕'; rm.title = 'Remove';
+      rm.onclick = function () { state.crowd.splice(i, 1); renderChips(); };
+      chip.appendChild(rm);
+      cc.appendChild(chip);
+    });
+  }
+
+  function moveToCrowd(i) {
+    var p = state.stage.splice(i, 1)[0];
+    state.crowd.push(p);
+    if (state.active >= state.stage.length) state.active = Math.max(0, state.stage.length - 1);
+    if (i === state.active) state.talkTime = 0;
+    renderChips();
+  }
+  function moveToStage(i) {
+    if (state.stage.length >= MAX_STAGE) { showNote('The stage holds up to ' + MAX_STAGE + ' speakers (keys 1–9).'); return; }
+    state.stage.push(state.crowd.splice(i, 1)[0]);
+    renderChips();
+  }
+  function removeStage(i) {
+    state.stage.splice(i, 1);
+    if (state.active > i || state.active >= state.stage.length) state.active = Math.max(0, state.active - (state.active > i ? 1 : 0));
+    if (state.active >= state.stage.length) state.active = Math.max(0, state.stage.length - 1);
+    renderChips();
+  }
+
+  function addPerson(where) {
+    var h = cleanHandle($('handleInput').value);
+    var url = $('imgInput').value.trim();
+    if (url && !/^https?:\/\//i.test(url) && !/^data:image\//i.test(url)) { showNote('The image URL should start with https://'); return; }
+    if (!h && !url) { $('handleInput').focus(); return; }
+    var p = makePerson(h, url, h || 'Guest');
+    if (where === 'stage') {
+      if (state.stage.length >= MAX_STAGE) { showNote('The stage holds up to ' + MAX_STAGE + ' speakers.'); return; }
+      state.stage.push(p);
+    } else state.crowd.push(p);
+    $('handleInput').value = ''; $('imgInput').value = '';
+    renderChips();
+  }
+
+  function setDrawer(hidden) {
+    drawer.classList.toggle('hidden', hidden);
+    $('drawerToggle').style.display = hidden ? '' : 'none';
+    resize();
+  }
+
+  // events
+  connectBtn.onclick = connectTabAudio;
+  $('monitorBtn').onclick = connectMonitor;
+  $('sens').oninput = function () {
+    // slider 0..100 -> gate 0.20 .. 0.004 (higher sensitivity = lower gate)
+    var v = Number(this.value) / 100;
+    state.gate = 0.20 * Math.pow(0.02, v);
+  };
+  $('sens').oninput();
+  var modeBtns = document.querySelectorAll('.modeBtn');
+  for (var mi = 0; mi < modeBtns.length; mi++) {
+    (function (b) { b.onclick = function () { setMode(b.getAttribute('data-mode')); }; })(modeBtns[mi]);
+  }
+  $('manualTalkBtn').onclick = function () {
+    state.manualTalk = !state.manualTalk;
+    this.textContent = '🗣 Talking: ' + (state.manualTalk ? 'on' : 'off');
+    this.classList.toggle('active', state.manualTalk);
+  };
+  $('add15').onclick = function () { state.talkTime += 15; state.silence = 0; };
+  $('resetBtn').onclick = function () { state.talkTime = 0; state.silence = 0; };
+  $('pauseBtn').onclick = function () {
+    state.paused = !state.paused;
+    this.textContent = state.paused ? '▶ Resume' : '⏸ Pause';
+    this.classList.toggle('active', state.paused);
+  };
+  var emo = document.querySelectorAll('button.emoji');
+  for (var ei = 0; ei < emo.length; ei++) {
+    (function (b) { b.onclick = function () { var e = b.getAttribute('data-emoji'); spawnReaction(e); setTimeout(function () { spawnReaction(e); }, 180); }; })(emo[ei]);
+  }
+  $('addStage').onclick = function () { addPerson('stage'); };
+  $('addCrowd').onclick = function () { addPerson('crowd'); };
+  $('handleInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') addPerson('stage'); });
+  $('imgInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') addPerson('stage'); });
+  $('hideBtn').onclick = function () { setDrawer(true); };
+  $('drawerToggle').onclick = function () { setDrawer(false); };
+
+  canvas.addEventListener('pointerdown', function (e) {
+    var rect = canvas.getBoundingClientRect();
+    var x = e.clientX - rect.left, y = e.clientY - rect.top;
+    for (var i = 0; i < state.stage.length; i++) {
+      var p = state.stage[i];
+      var headCy = p.headCy != null ? p.headCy : p.y - 100 * p.scale;
+      var top = headCy - p.r - 10, bottom = p.y + 24;
+      if (Math.abs(x - p.x) < Math.max(p.r + 14, 34) && y > top && y < bottom) { setActive(i); return; }
+    }
+    // tapping a crowd member makes them cheer
+    for (var j = 0; j < state.crowd.length; j++) {
+      var c = state.crowd[j];
+      if (Math.abs(x - c.x) < c.r + 12 && y > c.y - 110 * c.scale && y < c.y + 10) { spawnReaction(EMOJIS[Math.floor(Math.random() * 4)], j); return; }
+    }
+  });
+
+  window.addEventListener('keydown', function (e) {
+    var tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (e.key >= '1' && e.key <= '9') { setActive(Number(e.key) - 1); }
+    else if (e.code === 'Space') { if (state.mode === 'manual') { state.spaceHeld = true; e.preventDefault(); } }
+    else if (e.key === 'h' || e.key === 'H') { setDrawer(!drawer.classList.contains('hidden')); }
+  });
+  window.addEventListener('keyup', function (e) { if (e.code === 'Space') state.spaceHeld = false; });
+
+  var resizeTimer = null;
+  window.addEventListener('resize', function () { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 80); });
+
+  // ---------------------------------------------------------------- go
+  seedDemo();
+  resize();
+  setMode('demo');
+  renderChips();
+  setDrawer(false);
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    $('monitorBtn').style.display = '';
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

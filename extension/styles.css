@@ -1,0 +1,199 @@
+/* Xshtick extension styles.
+   styles.css is loaded inside the extension's Shadow DOM, so these rules only style Xshtick,
+   and X's own styles can't restyle it. The one exception is #xshtick-host, the tiny anchor
+   element placed in X's page (its position is also set inline by content.js). */
+
+#xshtick-host {
+  position: fixed !important;
+  left: 0 !important;
+  bottom: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  z-index: 2147483646 !important;
+  pointer-events: none !important;
+  display: block !important;
+}
+
+:host { all: initial; }
+
+* { box-sizing: border-box; }
+
+.xs-font {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: #f4e9dc;
+}
+
+/* ---------- floating pill ---------- */
+.pill-btn {
+  position: fixed;
+  left: 16px;
+  right: auto;
+  bottom: 16px;
+  pointer-events: auto;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(226, 178, 90, 0.75);
+  background: rgba(22, 14, 26, 0.92);
+  color: #f4e9dc;
+  font: 600 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  cursor: pointer;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+  opacity: 0.88;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+  user-select: none;
+}
+.pill-btn.show { display: inline-flex; }
+.pill-btn:hover { opacity: 1; transform: translateY(-1px); }
+.pill-btn .live {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: #4fd18b; box-shadow: 0 0 8px #4fd18b;
+}
+
+/* ---------- overlay ---------- */
+.overlay {
+  position: fixed;
+  top: 14px;
+  left: 14px;
+  bottom: 14px;
+  right: 422px;
+  display: none;
+  pointer-events: auto;
+  background: #0d0710;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid rgba(226, 178, 90, 0.35);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+}
+@media (max-width: 900px) {
+  .overlay { top: 8px; left: 8px; right: 8px; bottom: 8px; }
+}
+.overlay.open { display: block; }
+
+canvas.stage {
+  position: absolute;
+  left: 0; top: 0;
+  width: 100%;
+  display: block;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.topbar {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  pointer-events: none;
+  max-width: 96vw;
+}
+.chip-pill {
+  background: rgba(10, 6, 12, 0.62);
+  border: 1px solid rgba(226, 178, 90, 0.35);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font: 500 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: #f4e9dc;
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dot { width: 9px; height: 9px; border-radius: 50%; background: #777; display: inline-block; flex: none; }
+.dot.on { background: #4fd18b; box-shadow: 0 0 8px #4fd18b; }
+.dot.demo { background: #e2b25a; box-shadow: 0 0 8px #e2b25a; }
+
+.close-x {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  pointer-events: auto;
+  border-radius: 999px;
+  padding: 7px 13px;
+  background: rgba(22, 14, 26, 0.9);
+  color: #f4e9dc;
+  border: 1px solid rgba(226, 178, 90, 0.6);
+  font: 600 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  cursor: pointer;
+}
+
+.bar-toggle {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  border-radius: 999px;
+  padding: 9px 14px;
+  background: rgba(22, 14, 26, 0.94);
+  color: #f4e9dc;
+  border: 1px solid #e2b25a;
+  font: 500 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  cursor: pointer;
+}
+
+.bar {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  background: rgba(22, 14, 26, 0.94);
+  border-top: 1px solid #3b2a40;
+  padding: 8px 12px 10px;
+  max-height: 50vh;
+  overflow-y: auto;
+  transition: transform 0.25s ease;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: #f4e9dc;
+}
+.bar.hidden { transform: translateY(105%); }
+
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 3px 0; }
+.lbl { font-size: 12px; color: #b6a3ad; text-transform: uppercase; letter-spacing: 0.06em; }
+.spacer { flex: 1; }
+.hint { font-size: 12px; color: #b6a3ad; }
+.count { font-size: 13px; color: #f4e9dc; }
+
+button.b {
+  font: 500 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: #241829;
+  color: #f4e9dc;
+  border: 1px solid #3b2a40;
+  border-radius: 10px;
+  padding: 7px 12px;
+  cursor: pointer;
+  min-height: 36px;
+}
+button.b:hover { border-color: #e2b25a; }
+button.b.active { background: #5a3d12; border-color: #e2b25a; color: #ffe6b0; }
+button.b.emoji { font-size: 20px; padding: 3px 10px; }
+button.b.small { padding: 4px 9px; min-height: 28px; font-size: 12px; }
+button.b.anon-disabled,
+button.b:disabled {
+  opacity: 0.35;
+  filter: grayscale(1);
+  cursor: not-allowed;
+}
+button.b.anon-disabled:hover,
+button.b:disabled:hover { border-color: #3b2a40; }
+button.b.close { background: #7a1f33; border-color: #a83a50; }
+
+.note {
+  font-size: 13px;
+  color: #ffd28a;
+  margin: 4px 0 0;
+  display: none;
+}
+.note.show { display: block; }
+
+@media (max-width: 640px) {
+  button.b { padding: 6px 9px; font-size: 13px; }
+  .pill-btn { left: 10px; bottom: 12px; padding: 7px 12px; }
+  .chip-pill { font-size: 12px; padding: 4px 9px; }
+}
