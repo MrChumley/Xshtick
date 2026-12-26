@@ -69,6 +69,29 @@
 
   // Find the element that holds the open Space (dialog, sheet, dock, or the /i/spaces/ page).
   var cachedSpaceRoot = null;
+  function hasSpaceControl(el) {
+    var btns = el.querySelectorAll('button, [role="button"]');
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      if (b.closest && b.closest('#xshtick-host')) continue;
+      var t = (b.textContent || '').trim();
+      var al = (b.getAttribute('aria-label') || '').trim();
+      if (/^(Leave|End|Mute|Unmute|Request)$/i.test(t) || /^(Leave|End Space|Mute|Unmute|Request to speak)/i.test(al)) return true;
+    }
+    return false;
+  }
+  function hasSpaceRole(el) {
+    // Check leaf text nodes directly — el.textContent concatenates adjacent <div>s with no spaces
+    // (e.g. "VictorHostK9"), which breaks \b word-boundary regexes!
+    var nodes = el.querySelectorAll('span, div');
+    for (var i = 0; i < nodes.length && i < 1500; i++) {
+      var n = nodes[i];
+      if (n.children.length > 0) continue;
+      var t = (n.textContent || '').trim();
+      if (/^(Host|Co-?host|Speaker|Listener|Listening)$/i.test(t) || /\b\d+\s+listening\b/i.test(t)) return true;
+    }
+    return false;
+  }
   function isValidSpaceRoot(el) {
     if (!el || !el.isConnected) return false;
     var cs;
@@ -77,8 +100,7 @@
     if (!isSpaceUrl() && (el.tagName === 'MAIN' || el.querySelector('main, [data-testid="primaryColumn"]'))) return false;
     var im = el.querySelectorAll('img[src*="profile_images"], img[src*="default_profile"]').length;
     if (im < 1) return false;
-    var tx = (el.textContent || '').slice(0, 20000);
-    return /\b(Host|Co-?host|Speaker|Listener|Listening)\b/i.test(tx) && /\b(Leave|Mute|Unmute|Request|Listening|Live|People|Share|End)\b/i.test(tx);
+    return hasSpaceRole(el) && hasSpaceControl(el);
   }
   function walkUpFromAnchor(anchor, layers) {
     var cur = anchor, best = null, bestImgs = 0;
@@ -89,14 +111,13 @@
       var cs;
       try { cs = getComputedStyle(cur); } catch (e) { continue; }
       if (cs.visibility === 'hidden' || cs.display === 'none') continue;
-      // Note: do NOT break on zero-size wrappers (React Native Web portals inside #layers often have 0x0 wrappers).
+      // Note: do NOT break on zero-size wrappers (React Native Web portals often have 0x0 wrappers).
       var inLayers = !!(layers && layers.contains(cur));
       var r = cur.getBoundingClientRect();
       if (!inLayers && r.width > window.innerWidth * 0.92 && r.height > window.innerHeight * 0.92) break;
       var im = cur.querySelectorAll('img[src*="profile_images"], img[src*="default_profile"]').length;
       if (im < 1) continue;
-      var tx = (cur.textContent || '').slice(0, 20000);
-      if (/\b(Host|Co-?host|Speaker|Listener|Listening)\b/i.test(tx) && /\b(Leave|Mute|Unmute|Request|Listening|Live|People|Share|End)\b/i.test(tx)) {
+      if (hasSpaceRole(cur) && hasSpaceControl(cur)) {
         // Prefer the container holding the most participants (without swallowing the main feed).
         if (im > bestImgs) { best = cur; bestImgs = im; }
       }
@@ -167,7 +188,7 @@
       }
     }
     // Fallback anchor: a "Host" / "Co-host" / "Speaker" role label outside <main> (e.g. if Leave is an icon).
-    var scope = layers || document.body;
+    var scope = document.body;
     if (scope) {
       var leaves = scope.querySelectorAll('span, div');
       for (var k = leaves.length - 1; k >= 0; k--) {
