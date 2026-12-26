@@ -21,7 +21,7 @@
   var PRESENCE_MS = 1500;        // cheap "is a Space open?" check while the overlay is closed
   var BREATH_GRACE = 2.5;        // seconds of quiet allowed before a speaker's talk time resets
   var MAX_STAGE = 12;
-  var MAX_CROWD = 28;
+  var MAX_CROWD = 60;
   var EMOJIS = ['😂', '👏', '🔥', '❤️'];
 
   // ------------------------------------------------------------------ small utils
@@ -1144,11 +1144,6 @@
       c.fillRect(lx - 7, L.trussY + 21, 14, 3);
     }
 
-    c.fillStyle = 'rgba(255, 230, 190, 0.28)';
-    c.font = '600 12px system-ui, sans-serif';
-    c.textAlign = 'right';
-    c.fillText('XSHTICK · 30 FPS', W - L.curtainW - 12, H - 10);
-    c.textAlign = 'left';
   }
 
   function drawCurtain(c, x, w, right) {
@@ -1287,27 +1282,29 @@
 
   function placeCrowd() {
     var n = state.crowd.length;
-    var rows = n > 6 ? 2 : 1;
+    if (!n) return;
+    var rows = n > 42 ? 4 : n > 24 ? 3 : n > 8 ? 2 : 1;
     var perRow = Math.ceil(n / rows);
     var top = L.stageTop + H * 0.045;
     var avail = H - top;
+    var margin = W * 0.05;
+    var usableW = W - margin * 2;
+    var rowZoom = rows >= 4 ? 0.72 : rows === 3 ? 0.82 : 1.0;
     for (var i = 0; i < n; i++) {
       var p = state.crowd[i];
-      var row = rows === 1 ? 1 : (i < perRow ? 0 : 1);
-      var j = (rows === 1 || row === 0) ? i : i - perRow;
-      var count = rows === 1 ? n : (row === 0 ? Math.min(perRow, n) : n - perRow);
-      var sc = L.crowdScale * (row === 0 ? 0.85 : 1);
-      p.scale = sc;
-      p.r = 22 * sc;
-      var margin = W * 0.06;
-      p.x = margin + (W - margin * 2) * (j + 0.5) / count;
-      p.y = row === 0 ? top + avail * 0.50 : top + avail * 0.93;
+      var row = Math.min(rows - 1, Math.floor(i / perRow));
+      var j = i - row * perRow;
+      var count = Math.min(perRow, n - row * perRow);
+      var depthT = rows === 1 ? 1 : row / (rows - 1); // 0 = back row, 1 = front row
+      var maxRByWidth = (usableW / Math.max(count, 1)) * 0.36;
+      var sc = L.crowdScale * rowZoom * (0.76 + 0.24 * depthT);
+      p.r = Math.min(22 * sc, Math.max(10, maxRByWidth));
+      p.scale = p.r / 22;
+      // Slight theater-style stagger on alternating rows
+      var stagger = (rows > 1 && row % 2 === 1) ? 0.22 : 0;
+      p.x = margin + usableW * ((j + 0.5 + stagger) / (count + (stagger ? 0.44 : 0)));
+      p.y = rows === 1 ? top + avail * 0.88 : top + avail * (0.34 + 0.61 * depthT);
       p.row = row;
-    }
-    if (rows === 2) {
-      var back = state.crowd.slice(0, perRow);
-      var cnt = back.length;
-      for (var b = 0; b < cnt; b++) back[b].x = W * 0.06 + (W * 0.88) * (b + 1) / (cnt + 1);
     }
   }
 
