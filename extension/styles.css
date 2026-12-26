@@ -144,3 +144,82 @@ canvas.stage {
   .pill-btn { left: 10px; bottom: 12px; padding: 7px 12px; }
   .chip-pill { font-size: 12px; padding: 4px 9px; }
 }
+
+.hover-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 20;
+  display: none;
+  pointer-events: none;
+  width: 248px;
+  max-width: calc(100% - 20px);
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(18, 11, 22, 0.96);
+  border: 1px solid rgba(226, 178, 90, 0.55);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.65);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Twemoji Mozilla", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  color: #f4e9dc;
+}
+.hover-card.show { display: block; }
+.hc-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.hc-pfp {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid rgba(226, 178, 90, 0.7);
+  background: #2a1c32;
+  flex: none;
+}
+.hc-meta {
+  min-width: 0;
+  flex: 1;
+}
+.hc-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: #fff3df;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hc-handle {
+  font-size: 12px;
+  color: #b8a4b2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hc-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.hc-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(226, 178, 90, 0.16);
+  border: 1px solid rgba(226, 178, 90, 0.4);
+  color: #ffd98a;
+}
+.hc-badge.live {
+  background: rgba(79, 209, 139, 0.18);
+  border-color: rgba(79, 209, 139, 0.55);
+  color: #8bf0b8;
+}
+.hc-bio {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.38;
+  color: #dfd1c6;
+  word-break: break-word;
+}
