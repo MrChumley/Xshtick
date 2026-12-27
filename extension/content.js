@@ -430,11 +430,20 @@
   }
 
   // ---- speaking detection -------------------------------------------------
+  // Parsed CSS colors are immutable; bound the cache to avoid retaining animated color values.
+  var rgbCache = new Map();
   function parseRGB(str) {
-    var m = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?/.exec(str || '');
-    if (!m) return null;
-    return { r: +m[1], g: +m[2], b: +m[3], a: m[4] == null ? 1 : +m[4] };
+    if (!str) return null;
+    if (str === 'transparent') return null;
+    if (str === 'rgba(0, 0, 0, 0)') return transparentRGB;
+    if (rgbCache.has(str)) return rgbCache.get(str);
+    var m = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?/.exec(str);
+    var parsed = m ? { r: +m[1], g: +m[2], b: +m[3], a: m[4] == null ? 1 : +m[4] } : null;
+    if (rgbCache.size >= 256) rgbCache.clear();
+    rgbCache.set(str, parsed);
+    return parsed;
   }
+  var transparentRGB = { r: 0, g: 0, b: 0, a: 0 };
   function saturation(c) {
     if (!c) return 0;
     var mx = Math.max(c.r, c.g, c.b), mn = Math.min(c.r, c.g, c.b);
@@ -462,6 +471,8 @@
     var ringFound = false, svgWave = false, textFlag = false, eqBars = 0;
 
     var styles = new Map();
+    var imgParent = img.parentElement;
+    var imgGrandparent = imgParent && imgParent.parentElement;
     function styleOf(n) {
       var cs = styles.get(n);
       if (!cs) { cs = getComputedStyle(n); styles.set(n, cs); }
@@ -469,13 +480,18 @@
     }
     for (var i = 0; i < nodes.length; i++) {
       var n = nodes[i];
-      var aria = ((n.getAttribute && (n.getAttribute('aria-label') || '')) + ' ' + (n.getAttribute && (n.getAttribute('title') || ''))).toLowerCase();
-      if (/\b(speaking|talking)\b/.test(aria) && !/\bnot\s+(speaking|talking)\b/.test(aria) && !/start speaking|request/.test(aria)) {
+      var ariaLabel = n.getAttribute ? n.getAttribute('aria-label') : null;
+      var titleLabel = n.getAttribute ? n.getAttribute('title') : null;
+      var aria = (ariaLabel || titleLabel) ? ((ariaLabel || '') + ' ' + (titleLabel || '')).toLowerCase() : ' ';
+      if (aria.length > 1 && /\b(speaking|talking)\b/.test(aria) && !/\bnot\s+(speaking|talking)\b/.test(aria) && !/start speaking|request/.test(aria)) {
         textFlag = true;
       }
       if (n !== tile && n.children.length === 0) {
-        var t = (n.textContent || '').trim().toLowerCase();
-        if (t === 'speaking' || t === 'talking') textFlag = true;
+        var rawText = n.textContent || '';
+        if (rawText.length >= 7) {
+          var t = rawText.trim().toLowerCase();
+          if (t === 'speaking' || t === 'talking') textFlag = true;
+        }
         if (n.tagName === 'SPAN' || n.tagName === 'DIV') {
           var bcs = styleOf(n);
           var bbg = parseRGB(bcs.backgroundColor);
@@ -500,8 +516,7 @@
       }
 
       // ring / pulse around the avatar: colored border, outline, box-shadow, or pulsing colored circle
-      var p2 = img.parentElement && img.parentElement.parentElement;
-      if (n === img || n.contains(img) || (img.parentElement && img.parentElement.contains(n)) || (p2 && p2.contains(n))) {
+      if (n === img || n.contains(img) || (imgParent && imgParent.contains(n)) || (imgGrandparent && imgGrandparent.contains(n))) {
         var cs = styleOf(n);
         var bg = parseRGB(cs.backgroundColor);
         if (n !== img && bg && bg.a > 0.15 && saturation(bg) > 0.4) {
@@ -532,7 +547,7 @@
     if (svgWave) reasons.push('svg-wave');
     if (barWave) reasons.push('eq-bars');
     if (ringFound) reasons.push('ring');
-    return { speaking: textFlag || svgWave || barWave || ringFound, reasons: reasons, signature: sigParts.join('|'), anims: runningAnimations(tile) };
+    return { speaking: textFlag || svgWave || barWave || ringFound, reasons: reasons, signature: sigParts.join('|') };
   }
 
   // True when the viewer is listening anonymously (X then hides or disables its own React button).
@@ -1441,6 +1456,7 @@
     releaseAudioTap();
     attachReactionObserver(null);
     clearPollScanCache();
+    rgbCache.clear();
     cachedSpaceRoot = null;
     truncatedLabels.clear();
     if (demoStage) demoStage.forEach(releasePersonImage);
@@ -1538,11 +1554,34 @@
     return false;
   }
 
+  function refreshCachedSpeaking(scan, now) {
+    // Keep the stage selection with this scan; clearing the scan cache releases it too.
+    if (!scan.pollStage) scan.pollStage = splitRoles(scan).stage.slice(0, MAX_STAGE);
+    var stage = scan.pollStage;
+    for (var i = 0; i < stage.length; i++) {
+      var d = stage[i];
+      if (!d.tile || !d.img || !d.tile.isConnected || !d.img.isConnected) {
+        d.speaking = false;
+        d.pulsing = false;
+        continue;
+      }
+      var sp = detectSpeaking(d.tile, d.img);
+      var ps = prevSig.get(d.key);
+      if (!ps) { ps = { sig: sp.signature, changes: [] }; prevSig.set(d.key, ps); }
+      if (ps.sig !== sp.signature) { ps.changes.push(now); ps.sig = sp.signature; }
+      ps.changes = ps.changes.filter(function (t) { return now - t < 2500; });
+      d.speaking = sp.speaking;
+      d.pulsing = ps.changes.length >= 3;
+      d.reasons = sp.reasons.concat(d.pulsing ? ['pulse'] : []);
+    }
+  }
+
   function scanForPoll() {
     var now = performance.now();
     if (pollScanObserver && scanMutationsAffectCache(pollScanObserver.takeRecords())) pollScanAt = -Infinity;
     if (pollScanCache && pollScanCache.root && pollScanCache.root.isConnected &&
         pollScanUrl === location.href && now - pollScanAt < 1000) {
+      refreshCachedSpeaking(pollScanCache, now);
       return pollScanCache;
     }
     var scan = scanSpace();
@@ -3199,92 +3238,141 @@
 
   var EQ_N = 28;
   var eqVals = new Float32Array(EQ_N);
-  var audioCtx = null, analyser = null, freqData = null, tappedMedia = null, tappedSrcNode = null, lastAudioTry = 0, realAudioSeen = false, lastRealAudioAt = 0;
-
-  var ownedCaptureStream = null;
+  var audioCtx = null, analyser = null, freqData = null, lastAudioTry = 0, realAudioSeen = false, lastRealAudioAt = 0;
+  var tappedEntries = new Map(); // media element -> { el, src, ownedStream, owned, original }
+  var audioScanNow = true;
 
   function stopOwnedCapture(stream) {
     if (!stream) return;
     try { stream.getTracks().forEach(function (track) { try { track.stop(); } catch (e) {} }); } catch (e) {}
   }
 
-  function releaseAudioTap() {
-    if (tappedSrcNode) { try { tappedSrcNode.disconnect(); } catch (e) {} tappedSrcNode = null; }
-    if (analyser) { try { analyser.disconnect(); } catch (e) {} }
+  function dropAudioEntry(el) {
+    var entry = tappedEntries.get(el);
+    if (!entry) return;
+    tappedEntries.delete(el);
+    if (entry.src) { try { entry.src.disconnect(); } catch (e) {} }
     // Only stop streams created by Xshtick; srcObject streams belong to X.
-    stopOwnedCapture(ownedCaptureStream);
-    ownedCaptureStream = null;
-    analyser = null;
-    freqData = null;
-    tappedMedia = null;
-    realAudioSeen = false;
+    if (entry.owned === true) stopOwnedCapture(entry.ownedStream);
+    entry.el = null;
+    entry.src = null;
+    entry.ownedStream = null;
+    entry.original = null;
   }
 
-  function hasOtherActiveAudio(current) {
-    var audios = document.querySelectorAll('audio');
-    for (var i = 0; i < audios.length; i++) {
-      var a = audios[i];
-      if (a !== current && a.isConnected && !a.paused && !a.muted && a.volume > 0) return true;
+  function releaseAudioTap() {
+    Array.from(tappedEntries.keys()).forEach(dropAudioEntry);
+    tappedEntries.clear();
+    if (analyser) { try { analyser.disconnect(); } catch (e) {} }
+    analyser = null;
+    freqData = null;
+    realAudioSeen = false;
+    lastRealAudioAt = 0;
+    audioScanNow = true;
+  }
+
+  function hasLiveSourceAudio(el) {
+    var s = el.srcObject;
+    return !!(s && s.getAudioTracks && s.getAudioTracks().some(function (t) { return t.readyState === 'live'; }));
+  }
+
+  function mediaIsActive(el) {
+    return !!(el && el.isConnected && !el.muted && el.volume !== 0 && (!el.paused || hasLiveSourceAudio(el)));
+  }
+
+  function pruneAudioTaps() {
+    var hadEntries = tappedEntries.size > 0;
+    tappedEntries.forEach(function (entry, el) {
+      var changed = (entry.original || null) !== (el.srcObject || null);
+      if (!mediaIsActive(el) || changed) dropAudioEntry(el);
+    });
+    if (hadEntries && tappedEntries.size === 0) releaseAudioTap();
+  }
+
+  function resumeAudioContext() {
+    if (!audioCtx || audioCtx.state !== 'suspended') return;
+    try {
+      var result = audioCtx.resume();
+      if (result && result.catch) result.catch(function () {});
+    } catch (e) {}
+  }
+
+  function addAudioTap(el) {
+    if (tappedEntries.has(el) || !mediaIsActive(el)) return;
+    var stream = null;
+    var owned = false;
+    var src = null;
+    try {
+      if (el.srcObject && el.srcObject.getAudioTracks && el.srcObject.getAudioTracks().length) {
+        stream = el.srcObject;
+      } else if (typeof el.captureStream === 'function') {
+        stream = el.captureStream();
+        owned = true;
+      } else if (typeof el.mozCaptureStream === 'function') {
+        stream = el.mozCaptureStream();
+        owned = true;
+      }
+      if (!stream) return;
+      if (stream.getAudioTracks && stream.getAudioTracks().length === 0) {
+        if (owned) stopOwnedCapture(stream);
+        return;
+      }
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { if (owned) stopOwnedCapture(stream); return; }
+      if (!audioCtx) audioCtx = new AC();
+      resumeAudioContext();
+      if (!analyser) {
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.72;
+        freqData = new Uint8Array(analyser.frequencyBinCount);
+      }
+      src = audioCtx.createMediaStreamSource(stream);
+      src.connect(analyser);
+      tappedEntries.set(el, {
+        el: el,
+        src: src,
+        ownedStream: owned ? stream : null,
+        owned: owned,
+        original: el.srcObject || null
+      });
+      if (tappedEntries.size === 1) lastRealAudioAt = performance.now();
+    } catch (e) {
+      if (src) { try { src.disconnect(); } catch (ignore) {} }
+      if (owned) stopOwnedCapture(stream);
+      if (tappedEntries.size === 0) releaseAudioTap();
     }
-    return false;
   }
 
   function ensureAudioTap() {
     var now = performance.now();
-    if (analyser && tappedMedia && tappedMedia.isConnected && !tappedMedia.paused && !tappedMedia.muted) {
-      if (audioCtx && audioCtx.state === 'suspended') { try { audioCtx.resume(); } catch (e) {} }
-      return;
-    }
-    if (now - lastAudioTry < 1500) return;
+    pruneAudioTaps();
+    if (tappedEntries.size > 0) resumeAudioContext();
+    if (!audioScanNow && now - lastAudioTry < 1500) return;
+    audioScanNow = false;
     lastAudioTry = now;
-    // Prefer <audio> elements (X Spaces plays through <audio>) over feed <video>s, and skip muted elements.
-    var audios = Array.prototype.slice.call(document.querySelectorAll('audio'));
-    var videos = Array.prototype.slice.call(document.querySelectorAll('video'));
-    var els = audios.concat(videos);
-    for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      if (el === tappedMedia && el.paused) continue;
-      if (el.paused && !el.srcObject) continue;
-      if (el.muted || el.volume === 0) continue;
-      var stream = null;
-      var owned = false;
-      try {
-        if (el.srcObject && el.srcObject.getAudioTracks && el.srcObject.getAudioTracks().length) {
-          stream = el.srcObject;
-        } else if (typeof el.captureStream === 'function') {
-          stream = el.captureStream();
-          owned = true;
-        } else if (typeof el.mozCaptureStream === 'function') {
-          stream = el.mozCaptureStream();
-          owned = true;
-        }
-        if (!stream) continue;
-        if (stream.getAudioTracks && stream.getAudioTracks().length === 0) {
-          if (owned) stopOwnedCapture(stream);
-          continue;
-        }
-        var AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) { if (owned) stopOwnedCapture(stream); return; }
-        if (!audioCtx) audioCtx = new AC();
-        if (audioCtx.state === 'suspended') audioCtx.resume();
-        releaseAudioTap();
-        var src = audioCtx.createMediaStreamSource(stream);
-        var an = audioCtx.createAnalyser();
-        an.fftSize = 1024;
-        an.smoothingTimeConstant = 0.72;
-        src.connect(an);
-        tappedSrcNode = src;
-        ownedCaptureStream = owned ? stream : null;
-        analyser = an;
-        freqData = new Uint8Array(an.frequencyBinCount);
-        tappedMedia = el;
-        lastRealAudioAt = now;
-        return;
-      } catch (e) {
-        if (owned && ownedCaptureStream !== stream) stopOwnedCapture(stream);
-        releaseAudioTap();
+
+    // Mix every active <audio> element. Fall back to <video> only when no audio can be tapped.
+    var audios = document.querySelectorAll('audio');
+    for (var i = 0; i < audios.length; i++) {
+      if (mediaIsActive(audios[i])) addAudioTap(audios[i]);
+    }
+    var hasAudio = false;
+    tappedEntries.forEach(function (entry, el) {
+      if (el.tagName === 'AUDIO') hasAudio = true;
+    });
+    if (hasAudio) {
+      tappedEntries.forEach(function (entry, el) {
+        if (el.tagName !== 'AUDIO') dropAudioEntry(el);
+      });
+    } else if (tappedEntries.size === 0) {
+      var videos = document.querySelectorAll('video');
+      for (var j = 0; j < videos.length && tappedEntries.size === 0; j++) {
+        if (mediaIsActive(videos[j])) addAudioTap(videos[j]);
       }
     }
+    // A failed attachment releases the empty graph; keep retrying on the normal interval.
+    audioScanNow = false;
   }
 
   function drawEqualizer() {
@@ -3295,19 +3383,19 @@
       analyser.getByteFrequencyData(freqData);
       var sum = 0;
       for (var k = 0; k < freqData.length; k++) sum += freqData[k];
-      if (sum > 12) {
+      if (sum > 12 && tappedEntries.size > 0) {
         realAudioSeen = true;
         lastRealAudioAt = now;
         useReal = true;
-      } else if (realAudioSeen && (now - lastRealAudioAt) < 4000) {
-        useReal = true;
-      } else if ((now - lastRealAudioAt) >= 4000) {
-        // Only release if the tapped element died/paused/muted or a different active <audio> appeared;
-        // never repeatedly call mozCaptureStream() on the same live <audio> during quiet pauses.
-        if (!tappedMedia || !tappedMedia.isConnected || tappedMedia.paused || tappedMedia.muted || hasOtherActiveAudio(tappedMedia)) {
-          releaseAudioTap();
-        }
+      } else if (tappedEntries.size > 0) {
+        // X does not play a speaker's own microphone back to them. Silence is still real audio.
+        var hasAudioTap = false;
+        tappedEntries.forEach(function (entry) {
+          if (entry.el.tagName === 'AUDIO') hasAudioTap = true;
+        });
+        useReal = realAudioSeen || (hasAudioTap && !state.demo && !state.autoDemo);
       }
+      if ((now - lastRealAudioAt) >= 4000 && sum <= 12) pruneAudioTaps();
     }
     var x0 = W * 0.23, wTot = W * 0.54;
     var base = L.stageBack - 4;
