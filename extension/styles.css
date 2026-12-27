@@ -112,11 +112,31 @@ canvas.stage {
 .dot.on { background: #4fd18b; box-shadow: 0 0 8px #4fd18b; }
 .dot.demo { background: #e2b25a; box-shadow: 0 0 8px #e2b25a; }
 
-.close-x {
+.top-actions {
   position: absolute;
   top: 10px;
   right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   pointer-events: auto;
+}
+.sfx-btn {
+  border-radius: 999px;
+  padding: 6px 10px;
+  background: rgba(22, 14, 26, 0.9);
+  color: #f4e9dc;
+  border: 1px solid rgba(226, 178, 90, 0.6);
+  font: 600 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.2;
+  cursor: pointer;
+  user-select: none;
+}
+.sfx-btn.muted {
+  opacity: 0.6;
+  border-color: rgba(226, 178, 90, 0.35);
+}
+.close-x {
   border-radius: 999px;
   padding: 7px 13px;
   background: rgba(22, 14, 26, 0.9);

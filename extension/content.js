@@ -23,7 +23,7 @@
   var MAX_STAGE = 13;
   var MAX_CROWD = 60;
   var VADER_TALK_SEC = 120;      // 2+ min continuous rant earns the Dark Helmet
-  var GOLD_VADER_TALK_SEC = 240; // 4+ min upgrades it to the Golden Dark Helmet
+  var GOLD_VADER_TALK_SEC = 180; // 3+ min upgrades it to the Golden Dark Helmet
   var VADER_HOLD_SEC = 60;       // keep the helmet on for 1 min after they stop
   var SLEEP_SILENCE_SEC = 600;   // 10 min silent on stage -> drifting Zzz
   var EMOJIS = ['😂', '👏', '🔥', '❤️'];
@@ -40,6 +40,7 @@
     return m + ':' + (s < 10 ? '0' : '') + s;
   }
   function roundRect(c, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
     c.beginPath();
     c.moveTo(x + r, y);
     c.arcTo(x + w, y, x + w, y + h, r);
@@ -73,16 +74,33 @@
 
   // Find the element that holds the open Space (dialog, sheet, dock, or the /i/spaces/ page).
   var cachedSpaceRoot = null;
+  var SPACE_BTN_TEXT_RE = /^(Leave|End|Mute|Unmute|Request|Play|Pause|Replay|1x|1\.25x|1\.5x|2x)$/i;
+  var SPACE_BTN_ARIA_RE = /^(Leave|End Space|Mute|Unmute|Request to speak|Play|Pause|Skip|Rewind|Forward|Seek|Playback speed|Replay)/i;
   function hasSpaceControl(el) {
+    if (el.querySelector('[role="slider"], input[type="range"]')) return true;
     var btns = el.querySelectorAll('button, [role="button"]');
     for (var i = 0; i < btns.length; i++) {
       var b = btns[i];
       if (b.closest && b.closest('#xshtick-host')) continue;
       var t = (b.textContent || '').trim();
       var al = (b.getAttribute('aria-label') || '').trim();
-      if (/^(Leave|End|Mute|Unmute|Request)$/i.test(t) || /^(Leave|End Space|Mute|Unmute|Request to speak)/i.test(al)) return true;
+      if (SPACE_BTN_TEXT_RE.test(t) || SPACE_BTN_ARIA_RE.test(al)) return true;
     }
     return false;
+  }
+  function isReplayRoot(el) {
+    if (!el || !el.isConnected) return false;
+    var hasLiveBtn = false, hasReplayBtn = !!el.querySelector('[role="slider"], input[type="range"]');
+    var btns = el.querySelectorAll('button, [role="button"]');
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      if (b.closest && b.closest('#xshtick-host')) continue;
+      var t = (b.textContent || '').trim();
+      var al = (b.getAttribute('aria-label') || '').trim();
+      if (/^(Leave|End|Request)$/i.test(t) || /^(Leave|End Space|Request to speak)/i.test(al)) hasLiveBtn = true;
+      if (/^(Play|Pause|Replay|1x|1\.25x|1\.5x|2x)$/i.test(t) || /^(Play|Pause|Skip|Rewind|Forward|Seek|Playback speed|Replay)/i.test(al)) hasReplayBtn = true;
+    }
+    return hasReplayBtn && !hasLiveBtn;
   }
   function hasSpaceRole(el) {
     // Check leaf text nodes directly — el.textContent concatenates adjacent <div>s with no spaces
@@ -92,7 +110,7 @@
       var n = nodes[i];
       if (n.children.length > 0) continue;
       var t = (n.textContent || '').trim();
-      if (/^(Host|Co-?host|Speaker|Listener|Listening)$/i.test(t) || /\b\d+\s+listening\b/i.test(t)) return true;
+      if (/^(Host|Co-?host|Speaker|Listener|Listening)$/i.test(t) || /\b\d[\d.,KMB]*\s+(listening|tuned in)\b/i.test(t)) return true;
     }
     return false;
   }
@@ -161,7 +179,7 @@
       // Off the /i/spaces/ page, accept dialogs, Space docks/drawers, or any visible panel containing Space controls.
       if (!isSpaceUrl() && !isDialog && !isDock && !isSpaceAria) {
         var quickTxt = (el.textContent || '').slice(0, 6000);
-        if (!(/\b(Host|Co-?host|Speaker|Listener)\b/i.test(quickTxt) && /\b(Leave|Request|Listening|Live)\b/i.test(quickTxt))) return;
+        if (!(/\b(Host|Co-?host|Speaker|Listener)\b/i.test(quickTxt) && /\b(Leave|Request|Listening|Live|Replay|Ended|Play|Pause|tuned in)\b/i.test(quickTxt))) return;
       }
       var imgs = el.querySelectorAll('img[src*="profile_images"], img[src*="default_profile"]').length;
       if (!imgs) return;
@@ -186,7 +204,7 @@
       if (!isSpaceUrl() && el.closest('main, [data-testid="primaryColumn"], [data-testid="sidebarColumn"]')) continue;
       var t = (el.textContent || '').trim();
       var al = (el.getAttribute('aria-label') || '').trim();
-      if (/^(Leave|End|Mute|Unmute|Request)$/i.test(t) || /^(Leave|End Space|Mute|Unmute|Request to speak)/i.test(al)) {
+      if (SPACE_BTN_TEXT_RE.test(t) || SPACE_BTN_ARIA_RE.test(al)) {
         var found = walkUpFromAnchor(el, layers);
         if (found) { cachedSpaceRoot = found; return found; }
       }
@@ -732,8 +750,9 @@
     } else {
       ppl.forEach(function (p, i) { (i < 6 ? stage : crowd).push(p); });
     }
+    var allStage = stage.slice();
     if (stage.length > MAX_STAGE) { crowd = stage.slice(MAX_STAGE).concat(crowd); stage = stage.slice(0, MAX_STAGE); }
-    return { stage: stage, crowd: crowd.slice(0, MAX_CROWD), crowdTotal: crowd.length };
+    return { stage: stage, allStage: allStage, crowd: crowd.slice(0, MAX_CROWD), baseCrowd: crowd, crowdTotal: crowd.length };
   }
 
   // Sanitized summary of the Space tiles for tuning (no tokens, no cookies, no full URLs with query strings).
@@ -853,6 +872,7 @@
     nextAutoReact: 3,
     time: 0,
     found: false,
+    isReplay: false,
     detectedStage: 0,
     detectedCrowd: 0,
     speakingCount: 0,
@@ -963,7 +983,10 @@
         ]),
         mkEl('div', { 'class': 'chip-pill', id: 'topSpeaker' }, ['🎙 —'])
       ]),
-      mkEl('button', { 'class': 'close-x', id: 'closeX', type: 'button', title: 'Close (Esc)' }, ['✕ Close']),
+      mkEl('div', { 'class': 'top-actions' }, [
+        mkEl('button', { 'class': 'sfx-btn', id: 'sfxBtn', type: 'button', title: 'Mute stage sounds', 'aria-label': 'Mute stage sounds', 'aria-pressed': 'false' }, ['🔊']),
+        mkEl('button', { 'class': 'close-x', id: 'closeX', type: 'button', title: 'Close (Esc)' }, ['✕ Close'])
+      ]),
       mkEl('div', { 'class': 'counts-pill', id: 'counts' }, ['Stage 0 · Crowd 0']),
       mkEl('div', { 'class': 'hover-card', id: 'hoverCard' }, [
         mkEl('div', { 'class': 'hc-head' }, [
@@ -995,6 +1018,9 @@
     ui.hcHandle = shadow.getElementById('hcHandle');
     ui.hcBadges = shadow.getElementById('hcBadges');
     ui.hcBio = shadow.getElementById('hcBio');
+    ui.sfxBtn = shadow.getElementById('sfxBtn');
+    updateSfxBtn();
+    ui.sfxBtn.addEventListener('click', toggleSfxMute);
     shadow.getElementById('closeX').addEventListener('click', closeOverlay);
     canvas.addEventListener('pointermove', onCanvasHover);
     canvas.addEventListener('pointerleave', hideHoverCard);
@@ -1003,6 +1029,173 @@
     ['keydown', 'keyup', 'keypress'].forEach(function (type) {
       ui.overlay.addEventListener(type, function (e) { e.stopPropagation(); });
     });
+  }
+
+  // ------------------------------------------------------------------ Wilhelm scream synth (from Artillery)
+  var WIL_G = 0.12;
+  var SFX_MUTE_KEY = 'xshtick_sfx_muted';
+  var sfxCtx = null, wilV = null, lastWilhelmAt = 0;
+  var sfxMuted = false;
+  try { sfxMuted = localStorage.getItem(SFX_MUTE_KEY) === '1'; } catch (e) {}
+
+  function updateSfxBtn() {
+    if (!ui.sfxBtn) return;
+    ui.sfxBtn.textContent = sfxMuted ? '🔇' : '🔊';
+    ui.sfxBtn.classList.toggle('muted', sfxMuted);
+    var lbl = sfxMuted ? 'Unmute stage sounds' : 'Mute stage sounds';
+    ui.sfxBtn.title = lbl;
+    ui.sfxBtn.setAttribute('aria-label', lbl);
+    ui.sfxBtn.setAttribute('aria-pressed', sfxMuted ? 'true' : 'false');
+  }
+
+  function toggleSfxMute(e) {
+    if (e) e.stopPropagation();
+    sfxMuted = !sfxMuted;
+    try { localStorage.setItem(SFX_MUTE_KEY, sfxMuted ? '1' : '0'); } catch (err) {}
+    if (sfxMuted) wilStop();
+    else ensureSfxCtx();
+    updateSfxBtn();
+  }
+
+  function ensureSfxCtx() {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!sfxCtx) {
+      try { sfxCtx = new AC(); } catch (e) { return null; }
+    }
+    if (sfxCtx.state === 'suspended') {
+      try { sfxCtx.resume(); } catch (e) {}
+    }
+    return sfxCtx;
+  }
+
+  function wilStop() {
+    var v = wilV;
+    wilV = null;
+    if (!v) return;
+    try {
+      var t = v.a.currentTime;
+      v.out.gain.cancelScheduledValues(t);
+      v.out.gain.setValueAtTime(v.out.gain.value, t);
+      v.out.gain.linearRampToValueAtTime(0, t + 0.05);
+      v.src.forEach(function (x) { try { x.stop(t + 0.07); } catch (e) {} });
+      setTimeout(function () { try { v.out.disconnect(); } catch (e) {} }, 200);
+    } catch (e) {}
+  }
+
+  function sfxWilhelm() {
+    if (sfxMuted) return;
+    var now = performance.now();
+    if (now - lastWilhelmAt < 1200) return;
+    var a = ensureSfxCtx();
+    if (!a || a.state === 'closed') return;
+    lastWilhelmAt = now;
+    try {
+      wilStop();
+      var sr = a.sampleRate, d = 1.15;
+      if (!a._wil) {
+        var s = 42;
+        var rnd = function () { s = (s * 16807) % 2147483647; return s / 2147483647; };
+        var K = [[0, 230], [0.07, 500], [0.30, 600], [0.42, 470], [0.75, 360], [1.15, 250]];
+        var N = Math.ceil(d * 200), cur = new Float32Array(N);
+        var jv = 0;
+        for (var i = 0; i < N; i++) {
+          var t = i / 200;
+          var k = 0;
+          while (k < K.length - 2 && t > K[k + 1][0]) k++;
+          var p = K[k], q = K[k + 1];
+          var u = Math.min(1, Math.max(0, (t - p[0]) / (q[0] - p[0])));
+          var e = u * u * (3 - 2 * u);
+          var f = p[1] * Math.pow(q[1] / p[1], e);
+          f *= Math.pow(1.32, Math.max(0, Math.min(1, (t - 0.32) / 0.025)) * Math.max(0, Math.min(1, (0.44 - t) / 0.05)));
+          jv = jv * 0.85 + (rnd() - 0.5) * 0.5;
+          f *= Math.pow(2, (jv + 0.45 * Math.min(1, t / 0.35) * Math.sin(2 * Math.PI * 6.5 * t)) / 12);
+          cur[i] = f;
+        }
+        var L = Math.ceil(sr * d), rb = a.createBuffer(1, L, sr), rc = rb.getChannelData(0);
+        var v = 0, h = 0, per = sr / 75;
+        for (var i2 = 0; i2 < L; i2++) {
+          if (++h >= per) { h = 0; per = sr / (60 + rnd() * 40); v = rnd(); }
+          rc[i2] = v * 2 - 1;
+        }
+        var nb = a.createBuffer(1, L, sr), nc = nb.getChannelData(0);
+        for (var i3 = 0; i3 < L; i3++) nc[i3] = rnd() * 2 - 1;
+        var C = new Float32Array(1024);
+        for (var i4 = 0; i4 < 1024; i4++) {
+          var x = i4 / 511.5 - 1;
+          C[i4] = Math.tanh(2.2 * x) / Math.tanh(2.2);
+        }
+        a._wil = { cur: cur, rb: rb, nb: nb, C: C };
+      }
+      var W = a._wil, t0 = a.currentTime + 0.08;
+      var G = function (g) { var n = a.createGain(); n.gain.value = g; return n; };
+      var BQ = function (ty, f, q) { var b = a.createBiquadFilter(); b.type = ty; b.frequency.value = f; if (q) b.Q.value = q; return b; };
+      var src = [];
+      var voice = G(1);
+      [[0, 1], [9, 0.35]].forEach(function (pair) {
+        var o = a.createOscillator();
+        o.type = 'sawtooth';
+        o.detune.value = pair[0];
+        o.frequency.setValueAtTime(W.cur[0], t0);
+        o.frequency.setValueCurveAtTime(W.cur, t0, d);
+        o.start(t0);
+        o.stop(t0 + d + 0.05);
+        o.connect(G(pair[1])).connect(voice);
+        src.push(o);
+      });
+      var rasp = G(1);
+      voice.connect(rasp);
+      var rs = a.createBufferSource();
+      rs.buffer = W.rb;
+      var amt = G(0);
+      amt.gain.setValueAtTime(0, t0);
+      amt.gain.linearRampToValueAtTime(0.55, t0 + 0.12);
+      amt.gain.setValueAtTime(0.55, t0 + 0.45);
+      amt.gain.linearRampToValueAtTime(0.22, t0 + d);
+      rs.connect(BQ('lowpass', 300)).connect(amt).connect(rasp.gain);
+      rs.start(t0);
+      rs.stop(t0 + d);
+      src.push(rs);
+      var sh = a.createWaveShaper();
+      sh.curve = W.C;
+      rasp.connect(G(0.5)).connect(sh);
+      var out = G(0), mix = G(1);
+      [[800, 700, 6, 1], [1200, 1080, 8, 0.55], [2550, 2450, 10, 0.28], [3400, 3300, 12, 0.12]].forEach(function (f) {
+        var b = BQ('bandpass', f[0], f[2]);
+        b.frequency.setValueAtTime(f[0], t0);
+        b.frequency.setValueAtTime(f[0], t0 + 0.4);
+        b.frequency.linearRampToValueAtTime(f[1], t0 + d);
+        sh.connect(b).connect(G(f[3] * 3)).connect(mix);
+      });
+      mix.connect(BQ('highpass', 180)).connect(out);
+      var ns = a.createBufferSource();
+      ns.buffer = W.nb;
+      var bg = G(0);
+      bg.gain.setValueAtTime(0, t0);
+      bg.gain.linearRampToValueAtTime(0.08, t0 + 0.03);
+      bg.gain.linearRampToValueAtTime(0.028, t0 + 0.25);
+      bg.gain.linearRampToValueAtTime(0.048, t0 + d * 0.85);
+      bg.gain.linearRampToValueAtTime(0, t0 + d);
+      ns.connect(BQ('bandpass', 1800, 0.8)).connect(bg).connect(out);
+      ns.start(t0);
+      ns.stop(t0 + d);
+      src.push(ns);
+      var A = out.gain, g = WIL_G;
+      A.setValueAtTime(0, t0);
+      A.linearRampToValueAtTime(g, t0 + 0.05);
+      A.linearRampToValueAtTime(g * 0.95, t0 + 0.3);
+      A.linearRampToValueAtTime(g * 0.6, t0 + 0.34);
+      A.linearRampToValueAtTime(g * 0.85, t0 + 0.4);
+      A.linearRampToValueAtTime(g * 0.55, t0 + d * 0.8);
+      A.linearRampToValueAtTime(0, t0 + d);
+      out.connect(a.destination);
+      var me = { a: a, out: out, src: src };
+      wilV = me;
+      src[0].onended = function () {
+        if (wilV === me) wilV = null;
+        try { out.disconnect(); } catch (e) {}
+      };
+    } catch (e) {}
   }
 
   // ------------------------------------------------------------------ open / close
@@ -1043,6 +1236,7 @@
     buildHost();
     if (overlayOpen) return;
     overlayOpen = true;
+    ensureSfxCtx();
     elevateXLayers();
     ui.overlay.classList.add('open');
     ui.pill.classList.remove('show');
@@ -1067,6 +1261,11 @@
     hadLiveSpace = false;
     sawEndedCard = false;
     missedPolls = 0;
+    prevStageKeys.clear();
+    replayStageSlots = [];
+    state.isReplay = false;
+    replayBall = null;
+    wilStop();
     people.forEach(function (p) { p.talkTime = 0; p.silence = 0; p.vaderHold = 0; p.vaderGold = false; p.speaking = false; p.detected = false; });
     hideHoverCard();
     releaseAudioTap();
@@ -1108,7 +1307,7 @@
     return p;
   }
 
-  var missedPolls = 0, hadLiveSpace = false, sawEndedCard = false;
+  var missedPolls = 0, hadLiveSpace = false, sawEndedCard = false, prevStageKeys = new Set(), replayStageSlots = [];
   var ENDED_SPACE_RE = /\b(this space has ended|space has ended|space ended|ended|play recording|listen to recording)\b/i;
 
   function findEndedSpaceCard() {
@@ -1136,7 +1335,7 @@
   }
 
   document.addEventListener('click', function (e) {
-    if (!overlayOpen || !hadLiveSpace || state.demo) return;
+    if (!overlayOpen || !hadLiveSpace || !sawEndedCard || state.demo) return;
     var t = e.target;
     if (!t || (t.closest && t.closest('#xshtick-host'))) return;
     var btn = t.closest ? t.closest('button, [role="button"]') : null;
@@ -1159,6 +1358,7 @@
     if (!state.demo && !state.found && hadLiveSpace) {
       var endedCard = findEndedSpaceCard();
       if (endedCard) {
+        if (!sawEndedCard) sfxWilhelm();
         sawEndedCard = true;
         missedPolls = 0;
         return;
@@ -1191,16 +1391,55 @@
     state.autoDemo = false;
     var split = splitRoles(scan);
     var now = performance.now();
-    state.stage = split.stage.map(function (d) {
+    var isReplay = isReplayRoot(scan.root);
+    var stageData = split.stage;
+    var crowdData = split.crowd;
+    var crowdTotal = split.crowdTotal;
+
+    var prevReplay = state.isReplay;
+    state.isReplay = isReplay;
+    if (prevReplay !== isReplay && W > 0 && H > 0) renderBackdrop();
+
+    if (isReplay) {
+      // On replays: Host sits in a chair center stage (gets speech time & helmets);
+      // all other speakers wander around the extended stage like little kids.
+      var hostD = null;
+      for (var hi = 0; hi < split.allStage.length; hi++) {
+        if (split.allStage[hi].role === 'host') { hostD = split.allStage[hi]; break; }
+      }
+      if (!hostD && split.allStage.length) hostD = split.allStage[0];
+      var hostKey = hostD ? personFor(hostD).key : null;
+      stageData = hostD ? [hostD] : [];
+      var otherSpeakers = split.allStage.filter(function (d) { return personFor(d).key !== hostKey; });
+      var seenOther = new Set(otherSpeakers.map(function (d) { return personFor(d).key; }));
+      if (hostKey) seenOther.add(hostKey);
+      var extraCrowd = (split.baseCrowd || []).filter(function (d) { return !seenOther.has(personFor(d).key); });
+      var fullKids = otherSpeakers.concat(extraCrowd);
+      crowdData = fullKids.slice(0, MAX_CROWD);
+      crowdTotal = fullKids.length;
+    } else {
+      replayStageSlots = [];
+      replayBall = null;
+    }
+
+    var nextStageKeys = new Set();
+    state.stage = stageData.map(function (d) {
       var p = personFor(d);
       p.detected = d.speaking;
       p.seenAt = now;
+      nextStageKeys.add(p.key);
       return p;
     });
-    state.crowd = split.crowd.map(function (d) { var p = personFor(d); p.detected = false; p.seenAt = now; return p; });
-    state.crowdTotal = split.crowdTotal;
+    if (!isReplay && prevStageKeys.size > 0 && nextStageKeys.size > 0) {
+      var someoneLeft = false;
+      prevStageKeys.forEach(function (k) { if (!nextStageKeys.has(k)) someoneLeft = true; });
+      if (someoneLeft) sfxWilhelm();
+    }
+    prevStageKeys = nextStageKeys;
+    state.crowd = crowdData.map(function (d) { var p = personFor(d); p.detected = false; p.seenAt = now; return p; });
+    state.crowdTotal = crowdTotal;
     state.detectedStage = state.stage.length;
-    state.detectedCrowd = split.crowdTotal;
+    state.detectedCrowd = crowdTotal;
     attachReactionObserver(scan.root);
     detectTileReactions(scan);
     if (people.size > 600) {
@@ -1265,46 +1504,73 @@
     roundRect(c, W * 0.22, L.stageBack - H * 0.30, W * 0.56, H * 0.26, 14);
     c.fill();
 
-    var floor = c.createLinearGradient(0, L.stageBack, 0, L.stageTop + H * 0.05);
-    floor.addColorStop(0, '#5a3418');
-    floor.addColorStop(0.5, '#7a4a22');
-    floor.addColorStop(1, '#4a2a12');
-    c.fillStyle = floor;
-    c.beginPath();
-    c.moveTo(L.curtainW * 0.55, L.stageBack);
-    c.lineTo(W - L.curtainW * 0.55, L.stageBack);
-    c.lineTo(W - L.curtainW * 0.15, L.stageTop);
-    c.lineTo(L.curtainW * 0.15, L.stageTop);
-    c.closePath();
-    c.fill();
-    c.strokeStyle = 'rgba(0,0,0,0.18)';
-    c.lineWidth = 1;
-    for (var bx = L.curtainW * 0.3; bx < W - L.curtainW * 0.3; bx += 56) {
-      c.beginPath(); c.moveTo(bx, L.stageBack); c.lineTo(bx - 6, L.stageTop); c.stroke();
+    if (state.isReplay) {
+      // Extended warm wooden stage floor all the way to the bottom of the screen
+      var rFloor = c.createLinearGradient(0, L.stageBack, 0, H);
+      rFloor.addColorStop(0, '#5a3418');
+      rFloor.addColorStop(0.35, '#7a4a22');
+      rFloor.addColorStop(0.8, '#663c1b');
+      rFloor.addColorStop(1, '#43250f');
+      c.fillStyle = rFloor;
+      c.fillRect(0, L.stageBack, W, H - L.stageBack);
+      // Perspective wood-plank seams extending to the bottom
+      c.strokeStyle = 'rgba(0,0,0,0.16)';
+      c.lineWidth = 1;
+      var cxMid = W / 2;
+      for (var rbx = -W * 0.2; rbx <= W * 1.2; rbx += 64) {
+        var botX = cxMid + (rbx - cxMid) * 1.45;
+        c.beginPath(); c.moveTo(rbx, L.stageBack); c.lineTo(botX, H); c.stroke();
+      }
+      c.strokeStyle = 'rgba(0,0,0,0.10)';
+      for (var rby = L.stageBack + 36; rby < H; rby += 44) {
+        c.beginPath(); c.moveTo(0, rby); c.lineTo(W, rby); c.stroke();
+      }
+      // Subtle back-of-stage baseboard trim
+      c.strokeStyle = 'rgba(226,178,90,0.45)';
+      c.lineWidth = 2;
+      c.beginPath(); c.moveTo(L.curtainW * 0.5, L.stageBack); c.lineTo(W - L.curtainW * 0.5, L.stageBack); c.stroke();
+    } else {
+      var floor = c.createLinearGradient(0, L.stageBack, 0, L.stageTop + H * 0.05);
+      floor.addColorStop(0, '#5a3418');
+      floor.addColorStop(0.5, '#7a4a22');
+      floor.addColorStop(1, '#4a2a12');
+      c.fillStyle = floor;
+      c.beginPath();
+      c.moveTo(L.curtainW * 0.55, L.stageBack);
+      c.lineTo(W - L.curtainW * 0.55, L.stageBack);
+      c.lineTo(W - L.curtainW * 0.15, L.stageTop);
+      c.lineTo(L.curtainW * 0.15, L.stageTop);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = 'rgba(0,0,0,0.18)';
+      c.lineWidth = 1;
+      for (var bx = L.curtainW * 0.3; bx < W - L.curtainW * 0.3; bx += 56) {
+        c.beginPath(); c.moveTo(bx, L.stageBack); c.lineTo(bx - 6, L.stageTop); c.stroke();
+      }
+
+      var frontH = H * 0.045;
+      var face = c.createLinearGradient(0, L.stageTop, 0, L.stageTop + frontH);
+      face.addColorStop(0, '#3a1d0e');
+      face.addColorStop(1, '#1e0e07');
+      c.fillStyle = face;
+      c.fillRect(L.curtainW * 0.15, L.stageTop, W - L.curtainW * 0.3, frontH);
+
+      c.strokeStyle = '#e2b25a';
+      c.lineWidth = 3;
+      c.shadowColor = 'rgba(226,178,90,0.6)';
+      c.shadowBlur = 8;
+      c.beginPath();
+      c.moveTo(L.curtainW * 0.15, L.stageTop + 1);
+      c.lineTo(W - L.curtainW * 0.15, L.stageTop + 1);
+      c.stroke();
+      c.shadowBlur = 0;
+
+      var aud = c.createLinearGradient(0, L.stageTop + frontH, 0, H);
+      aud.addColorStop(0, '#1a0c14');
+      aud.addColorStop(1, '#0a0509');
+      c.fillStyle = aud;
+      c.fillRect(0, L.stageTop + frontH, W, H);
     }
-
-    var frontH = H * 0.045;
-    var face = c.createLinearGradient(0, L.stageTop, 0, L.stageTop + frontH);
-    face.addColorStop(0, '#3a1d0e');
-    face.addColorStop(1, '#1e0e07');
-    c.fillStyle = face;
-    c.fillRect(L.curtainW * 0.15, L.stageTop, W - L.curtainW * 0.3, frontH);
-
-    c.strokeStyle = '#e2b25a';
-    c.lineWidth = 3;
-    c.shadowColor = 'rgba(226,178,90,0.6)';
-    c.shadowBlur = 8;
-    c.beginPath();
-    c.moveTo(L.curtainW * 0.15, L.stageTop + 1);
-    c.lineTo(W - L.curtainW * 0.15, L.stageTop + 1);
-    c.stroke();
-    c.shadowBlur = 0;
-
-    var aud = c.createLinearGradient(0, L.stageTop + frontH, 0, H);
-    aud.addColorStop(0, '#1a0c14');
-    aud.addColorStop(1, '#0a0509');
-    c.fillStyle = aud;
-    c.fillRect(0, L.stageTop + frontH, W, H);
 
     drawCurtain(c, 0, L.curtainW, false);
     drawCurtain(c, W - L.curtainW, L.curtainW, true);
@@ -1417,7 +1683,9 @@
     state.anySpeaking = anySpeaking;
     state.level = levelSum;
     updateReactions(dt, anySpeaking);
-    updateCrowd(dt);
+    if (state.isReplay) updateReplayStage(dt);
+    else updateCrowd(dt);
+    updateStageCat(dt);
   }
 
   function waveState(p) {
@@ -1605,8 +1873,1005 @@
     }
   }
 
+  // ------------------------------------------------------------------ Secret wandering cat easter egg (every 30–60 min)
+  var stageCat = null;
+  var nextCatIn = 1800 + Math.random() * 1800; // 30 to 60 minutes in seconds
+  var CAT_COATS = [
+    { body: '#1a1a22', belly: '#f2f2f5', eye: '#7dff9a' }, // tuxedo cat
+    { body: '#d97a2b', belly: '#f7c58a', eye: '#6ee07a' }, // orange tabby
+    { body: '#6e7380', belly: '#bfc4cf', eye: '#ffd966' }  // smoky gray
+  ];
+
+  function updateStageCat(dt) {
+    if (!W || !H) return;
+    if (!stageCat) {
+      nextCatIn -= dt;
+      if (nextCatIn <= 0) {
+        var dir = Math.random() < 0.5 ? 1 : -1;
+        var coat = CAT_COATS[Math.floor(Math.random() * CAT_COATS.length)];
+        var yBase = state.isReplay
+          ? (L.stageBack + 60 + Math.random() * Math.max(40, H - L.stageBack - 110))
+          : (L.stageTop - 10 * L.stageScale);
+        stageCat = {
+          x: dir > 0 ? L.curtainW * 0.55 : W - L.curtainW * 0.55,
+          y: yBase,
+          dir: dir,
+          speed: (44 + Math.random() * 20) * L.stageScale,
+          phase: 0,
+          pauseT: 0,
+          pausedOnce: false,
+          pauseX: W * (0.3 + Math.random() * 0.4),
+          coat: coat
+        };
+      }
+      return;
+    }
+    var c = stageCat;
+    if (c.pauseT > 0) {
+      c.pauseT -= dt;
+      return;
+    }
+    if (!c.pausedOnce && ((c.dir > 0 && c.x >= c.pauseX) || (c.dir < 0 && c.x <= c.pauseX))) {
+      c.pausedOnce = true;
+      c.pauseT = 1.6 + Math.random() * 1.8; // brief curious pause mid-stage
+      return;
+    }
+    c.x += c.dir * c.speed * dt;
+    c.phase += dt * 10;
+    if ((c.dir > 0 && c.x > W - L.curtainW * 0.45) || (c.dir < 0 && c.x < L.curtainW * 0.45)) {
+      stageCat = null;
+      nextCatIn = 1800 + Math.random() * 1800;
+    }
+  }
+
+  function drawStageCat() {
+    if (!stageCat) return;
+    var c = stageCat;
+    var s = Math.max(0.7, L.stageScale * 0.92);
+    var moving = c.pauseT <= 0;
+    var step = moving ? Math.sin(c.phase) : 0;
+    var bob = moving ? Math.abs(Math.cos(c.phase)) * 1.8 * s : 0;
+
+    ctx.save();
+    ctx.translate(c.x, c.y - bob);
+    ctx.scale(c.dir, 1);
+
+    // Shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.32)';
+    ctx.beginPath();
+    ctx.ellipse(0, bob + 2 * s, 17 * s, 4 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Swishing curved tail
+    var swish = Math.sin(state.time * 4.2) * 5 * s;
+    ctx.strokeStyle = c.coat.body;
+    ctx.lineWidth = 3.2 * s;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-12 * s, -12 * s);
+    ctx.bezierCurveTo(-22 * s, -16 * s, -24 * s, -28 * s + swish * 0.5, -18 * s + swish, -31 * s);
+    ctx.stroke();
+
+    // Four animated trotting legs
+    ctx.strokeStyle = c.coat.body;
+    ctx.lineWidth = 2.6 * s;
+    ctx.beginPath();
+    // Back legs
+    ctx.moveTo(-9 * s, -10 * s); ctx.lineTo((-10 + step * 5) * s, 0);
+    ctx.moveTo(-6 * s, -10 * s); ctx.lineTo((-6 - step * 5) * s, 0);
+    // Front legs
+    ctx.moveTo(7 * s, -10 * s); ctx.lineTo((7 - step * 5) * s, 0);
+    ctx.moveTo(10 * s, -10 * s); ctx.lineTo((10 + step * 5) * s, 0);
+    ctx.stroke();
+
+    // Sleek cat body
+    ctx.fillStyle = c.coat.body;
+    ctx.beginPath();
+    ctx.ellipse(0, -13 * s, 14 * s, 6.8 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Subtle belly/chest patch
+    ctx.fillStyle = c.coat.belly;
+    ctx.beginPath();
+    ctx.ellipse(7 * s, -11.5 * s, 5 * s, 3.6 * s, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Head
+    var hx = 14 * s, hy = -20 * s;
+    ctx.fillStyle = c.coat.body;
+    ctx.beginPath();
+    ctx.arc(hx, hy, 6.5 * s, 0, Math.PI * 2);
+    ctx.fill();
+    // Pointy ears
+    ctx.beginPath();
+    ctx.moveTo(hx - 5 * s, hy - 4 * s); ctx.lineTo(hx - 3 * s, hy - 12 * s); ctx.lineTo(hx, hy - 5 * s);
+    ctx.moveTo(hx + 1 * s, hy - 5 * s); ctx.lineTo(hx + 5 * s, hy - 12 * s); ctx.lineTo(hx + 6 * s, hy - 4 * s);
+    ctx.fill();
+    // Glowing eyes & tiny pink nose
+    ctx.fillStyle = c.coat.eye;
+    ctx.beginPath();
+    ctx.arc(hx + 2.2 * s, hy - 1.2 * s, 1.3 * s, 0, Math.PI * 2);
+    ctx.arc(hx + 5.0 * s, hy - 1.0 * s, 1.1 * s, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ff9eb5';
+    ctx.beginPath();
+    ctx.arc(hx + 6.2 * s, hy + 1.2 * s, 1.0 * s, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------ Replay stage mode (Host in chair + wandering kid speakers + ball + gibberish bubbles)
+  var replayBall = null;
+  var replayBubbleCooldown = 0;
+
+  function replayChairPos() {
+    var floorTop = L.stageBack + 36;
+    var floorBot = H - 34;
+    return {
+      x: W * 0.5,
+      y: floorTop + (floorBot - floorTop) * 0.44
+    };
+  }
+
+  function isReplayAudioPlaying() {
+    // Check live equalizer energy first, then fallback to unpaused <audio> elements
+    var sum = 0;
+    for (var i = 0; i < EQ_N; i++) sum += eqVals[i];
+    if (sum / EQ_N > 0.025) return true;
+    var audios = document.querySelectorAll('audio');
+    for (var a = 0; a < audios.length; a++) {
+      if (audios[a].isConnected && !audios[a].paused && !audios[a].muted && audios[a].volume > 0) return true;
+    }
+    return false;
+  }
+
+  function pickReplayTarget(xMin, xMax, yMin, yMax, chair) {
+    for (var tries = 0; tries < 10; tries++) {
+      var tx = xMin + Math.random() * (xMax - xMin);
+      var ty = yMin + Math.random() * (yMax - yMin);
+      var dx = tx - chair.x, dy = (ty - chair.y) * 1.45;
+      if (dx * dx + dy * dy > 110 * 110) return { x: tx, y: ty };
+    }
+    return { x: xMin + Math.random() * (xMax - xMin), y: yMax - 20 };
+  }
+
+  function updateReplayStage(dt) {
+    if (!W || !H) return;
+    var xMin = L.curtainW + 34;
+    var xMax = W - L.curtainW - 34;
+    var yMin = L.stageBack + 44;
+    var yMax = H - 36;
+    if (xMax <= xMin + 20 || yMax <= yMin + 20) return;
+    var chair = replayChairPos();
+
+    // Initialize or update the little stage ball
+    if (!replayBall) {
+      replayBall = {
+        x: Math.min(xMax - 30, chair.x + 120),
+        y: Math.min(yMax - 24, chair.y + 56),
+        vx: -48,
+        vy: 24,
+        rot: 0,
+        r: Math.max(9, Math.round(12 * L.stageScale))
+      };
+    }
+    var b = replayBall;
+    b.r = Math.max(9, Math.round(12 * L.stageScale));
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    var damp = Math.pow(0.45, dt);
+    b.vx *= damp;
+    b.vy *= damp;
+    b.rot += (b.vx * dt) / Math.max(8, b.r);
+    // Bounce off stage bounds
+    if (b.x < xMin + b.r) { b.x = xMin + b.r; b.vx = Math.abs(b.vx) * 0.8 + 18; }
+    if (b.x > xMax - b.r) { b.x = xMax - b.r; b.vx = -Math.abs(b.vx) * 0.8 - 18; }
+    if (b.y < yMin + b.r) { b.y = yMin + b.r; b.vy = Math.abs(b.vy) * 0.8 + 14; }
+    if (b.y > yMax - b.r) { b.y = yMax - b.r; b.vy = -Math.abs(b.vy) * 0.8 - 14; }
+    // Bounce off the Host's chair zone
+    var bdx = b.x - chair.x, bdy = b.y - chair.y;
+    var bdist = Math.hypot(bdx, bdy * 1.35);
+    var chairRad = 90 * L.stageScale;
+    if (bdist < chairRad && bdist > 0.01) {
+      var nx = bdx / bdist, ny = bdy / bdist;
+      b.x = chair.x + nx * (chairRad + 2);
+      b.y = chair.y + ny * (chairRad / 1.35 + 2);
+      var spd = Math.max(60, Math.hypot(b.vx, b.vy));
+      b.vx = nx * spd * 0.9;
+      b.vy = ny * spd * 0.7;
+    }
+
+    var kids = state.crowd;
+    var hostSpeaking = state.stage.length > 0 && state.stage[0].speaking;
+    var audioOn = isReplayAudioPlaying();
+    var activeBubbles = 0;
+
+    for (var i = 0; i < kids.length; i++) {
+      var k = kids[i];
+      if (!k.rkInit) {
+        var pos = pickReplayTarget(xMin, xMax, yMin, yMax, chair);
+        k.rkX = pos.x; k.rkY = pos.y;
+        var tgt = pickReplayTarget(xMin, xMax, yMin, yMax, chair);
+        k.rkTx = tgt.x; k.rkTy = tgt.y;
+        k.rkPause = Math.random() * 1.8;
+        k.rkWalkPhase = Math.random() * Math.PI * 2;
+        k.rkMoving = false;
+        k.rkDir = 1;
+        k.rkKickCd = 0;
+        k.rkHop = 0;
+        k.rkBubT = 0;
+        k.rkBubSeed = (hashStr(k.key) % 997) + 1;
+        k.rkInit = true;
+      }
+      if (k.rkKickCd > 0) k.rkKickCd = Math.max(0, k.rkKickCd - dt);
+      if (k.rkHop > 0) k.rkHop = Math.max(0, k.rkHop - dt * 2.8);
+      if (k.rkBubT > 0) {
+        // Fade out quickly if Host takes the floor or audio stops
+        k.rkBubT = Math.max(0, k.rkBubT - dt * (hostSpeaking || !audioOn ? 3.5 : 1));
+        if (k.rkBubT > 0) activeBubbles++;
+      }
+
+      // Clamp to stage if window resized
+      k.rkX = Math.max(xMin, Math.min(xMax, k.rkX));
+      k.rkY = Math.max(yMin, Math.min(yMax, k.rkY));
+
+      if (k.rkPause > 0) {
+        k.rkPause -= dt;
+        k.rkMoving = false;
+        if (k.rkPause <= 0) {
+          // ~28% chance a kid decides to walk over and kick the ball!
+          if (Math.random() < 0.28) {
+            k.rkTx = b.x;
+            k.rkTy = b.y;
+          } else {
+            var nt = pickReplayTarget(xMin, xMax, yMin, yMax, chair);
+            k.rkTx = nt.x; k.rkTy = nt.y;
+          }
+        }
+      } else {
+        var dx = k.rkTx - k.rkX, dy = k.rkTy - k.rkY;
+        var dist = Math.hypot(dx, dy);
+        if (dist < 10) {
+          k.rkPause = 0.7 + Math.random() * 2.6;
+          k.rkMoving = false;
+        } else {
+          var speed = (34 + (hashStr(k.key) % 24)) * L.stageScale;
+          var step = Math.min(dist, speed * dt);
+          var nx2 = k.rkX + (dx / dist) * step;
+          var ny2 = k.rkY + (dy / dist) * step;
+          // Steer smoothly around the Host's throne & push out if ever inside after resize
+          var exR = 112 * L.stageScale;
+          var cdx0 = k.rkX - chair.x, cdy0 = (k.rkY - chair.y) * 1.35;
+          var d0 = Math.hypot(cdx0, cdy0);
+          var cdx = nx2 - chair.x, cdy = (ny2 - chair.y) * 1.35;
+          var d1 = Math.hypot(cdx, cdy);
+          if (d0 < exR) {
+            // Walk straight outward until clear of the throne
+            var ux = d0 > 0.01 ? cdx0 / d0 : (k.rkX >= chair.x ? 1 : -1);
+            var uy = d0 > 0.01 ? cdy0 / d0 : 0.6;
+            k.rkX = Math.max(xMin, Math.min(xMax, k.rkX + ux * speed * dt * 1.25));
+            k.rkY = Math.max(yMin, Math.min(yMax, k.rkY + (uy / 1.35) * speed * dt * 1.25));
+            k.rkMoving = true;
+            k.rkDir = ux >= 0 ? 1 : -1;
+            k.rkWalkPhase += dt * 8.5;
+          } else if (d1 < exR) {
+            // Step tangentially around the throne and pick a fresh open target
+            var tx = -cdy / Math.max(1, d1), ty = (cdx / Math.max(1, d1)) / 1.35;
+            k.rkX = Math.max(xMin, Math.min(xMax, k.rkX + tx * step));
+            k.rkY = Math.max(yMin, Math.min(yMax, k.rkY + ty * step));
+            k.rkMoving = true;
+            k.rkWalkPhase += dt * 8.5;
+            var nt2 = pickReplayTarget(xMin, xMax, yMin, yMax, chair);
+            k.rkTx = nt2.x; k.rkTy = nt2.y;
+          } else {
+            k.rkX = nx2; k.rkY = ny2;
+            k.rkMoving = true;
+            k.rkDir = dx >= 0 ? 1 : -1;
+            k.rkWalkPhase += dt * 8.5;
+          }
+        }
+      }
+
+      // Kick the ball if close enough!
+      var kbDx = b.x - k.rkX, kbDy = b.y - k.rkY;
+      var kbDist = Math.hypot(kbDx, kbDy);
+      if (kbDist < b.r + 18 * L.stageScale && k.rkKickCd <= 0) {
+        var ang = Math.atan2(kbDy, kbDx) + (Math.random() - 0.5) * 0.9;
+        var kickSpd = (135 + Math.random() * 110) * L.stageScale;
+        b.vx = Math.cos(ang) * kickSpd;
+        b.vy = Math.sin(ang) * kickSpd * 0.75;
+        k.rkKickCd = 1.4;
+        k.rkHop = 1;
+        k.rkPause = 0.4 + Math.random() * 0.9;
+      }
+    }
+
+    // Pop random indiscernible speech bubbles over wandering kids while anyone other than the Host is speaking
+    replayBubbleCooldown = Math.max(0, replayBubbleCooldown - dt);
+    if (audioOn && !hostSpeaking && kids.length > 0 && activeBubbles < 2 && replayBubbleCooldown <= 0) {
+      var pick = kids[Math.floor(Math.random() * kids.length)];
+      if (pick && pick.rkBubT <= 0) {
+        pick.rkBubT = 1.6 + Math.random() * 1.6;
+        pick.rkBubSeed = (pick.rkBubSeed + 37) % 997;
+        replayBubbleCooldown = 0.45 + Math.random() * 0.65;
+      }
+    }
+  }
+
+  function chromeGrad(x0, y0, x1, y1) {
+    var g = ctx.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0.00, '#ffffff');
+    g.addColorStop(0.14, '#d3dce8');
+    g.addColorStop(0.28, '#4a535e');
+    g.addColorStop(0.42, '#f2f7fc');
+    g.addColorStop(0.54, '#191e24');
+    g.addColorStop(0.70, '#a2aebd');
+    g.addColorStop(0.84, '#ffffff');
+    g.addColorStop(1.00, '#39414c');
+    return g;
+  }
+  function mirrorGoldGrad(x0, y0, x1, y1) {
+    var g = ctx.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0.00, '#fffbe0');
+    g.addColorStop(0.16, '#f8d463');
+    g.addColorStop(0.32, '#7d510a');
+    g.addColorStop(0.46, '#fff3b0');
+    g.addColorStop(0.58, '#4a2e04');
+    g.addColorStop(0.74, '#e5b238');
+    g.addColorStop(0.88, '#fff9cc');
+    g.addColorStop(1.00, '#6e4708');
+    return g;
+  }
+
+  function drawDiamondSparkle(x, y, rad, phase) {
+    var lit = state.isReplay && state.stage.length > 0 && (state.stage[0].speaking || state.stage[0].talkTime > 0);
+    var speed = lit ? 7.6 : 4.6;
+    var pulse = 0.55 + 0.45 * Math.sin(state.time * speed + phase);
+    var glint = lit ? Math.pow(0.5 + 0.5 * Math.sin(state.time * 11.5 + phase * 1.7), 3) : 0;
+    var boost = lit ? (1.45 + 0.85 * glint) : 1.0;
+    var sz = rad * (0.78 + 0.55 * pulse) * boost;
+    ctx.save();
+    ctx.translate(x, y);
+    // Soft icy diamond halo
+    var hg = ctx.createRadialGradient(0, 0, 0, 0, 0, sz * 1.45);
+    hg.addColorStop(0, 'rgba(255,255,255,' + (0.85 * pulse).toFixed(2) + ')');
+    hg.addColorStop(0.45, 'rgba(190,235,255,' + (0.35 * pulse).toFixed(2) + ')');
+    hg.addColorStop(1, 'rgba(190,235,255,0)');
+    ctx.fillStyle = hg;
+    ctx.beginPath(); ctx.arc(0, 0, sz * 1.45, 0, Math.PI * 2); ctx.fill();
+    // Crisp 4-point star flare
+    ctx.strokeStyle = 'rgba(255,255,255,' + (0.95 * pulse).toFixed(2) + ')';
+    ctx.lineWidth = Math.max(1, rad * 0.18);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-sz, 0); ctx.lineTo(sz, 0);
+    ctx.moveTo(0, -sz); ctx.lineTo(0, sz);
+    ctx.stroke();
+    // Subtle diagonal cross glint
+    var d = sz * 0.45;
+    ctx.lineWidth = Math.max(0.8, rad * 0.11);
+    ctx.beginPath();
+    ctx.moveTo(-d, -d); ctx.lineTo(d, d);
+    ctx.moveTo(-d, d); ctx.lineTo(d, -d);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawReplayChairBack(cx, chairY, s) {
+    ctx.save();
+    var cMetal = chromeGrad(cx - 72 * s, chairY - 145 * s, cx + 72 * s, chairY + 25 * s);
+    var cHoriz = chromeGrad(cx - 86 * s, chairY, cx + 86 * s, chairY);
+    var gMetal = mirrorGoldGrad(cx - 72 * s, chairY - 145 * s, cx + 72 * s, chairY + 25 * s);
+    var gHoriz = mirrorGoldGrad(cx - 86 * s, chairY, cx + 86 * s, chairY);
+
+    // --- Glossy black obsidian stepped dais + mirror-chrome trim ---
+    var daisW = 172 * s;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.beginPath();
+    ctx.ellipse(cx, chairY + 29 * s, 98 * s, 21 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Lower obsidian step with subtle glass sheen
+    var d1 = ctx.createLinearGradient(cx - daisW / 2, chairY + 6 * s, cx + daisW / 2, chairY + 30 * s);
+    d1.addColorStop(0, '#181c22');
+    d1.addColorStop(0.45, '#07080b');
+    d1.addColorStop(0.75, '#252b34');
+    d1.addColorStop(1, '#090b0e');
+    ctx.fillStyle = d1;
+    roundRect(ctx, cx - daisW / 2, chairY + 6 * s, daisW, 24 * s, 8 * s);
+    ctx.fill();
+    ctx.strokeStyle = cHoriz;
+    ctx.lineWidth = 2.4 * s;
+    ctx.stroke();
+
+    // Upper glossy black platform (mirror-gold rim contrasting lower mirror-chrome rim)
+    var upW = 140 * s;
+    var d2 = ctx.createLinearGradient(cx - upW / 2, chairY - 6 * s, cx + upW / 2, chairY + 14 * s);
+    d2.addColorStop(0, '#2a303a');
+    d2.addColorStop(0.35, '#0a0c10');
+    d2.addColorStop(0.7, '#1d222a');
+    d2.addColorStop(1, '#060709');
+    ctx.fillStyle = d2;
+    roundRect(ctx, cx - upW / 2, chairY - 6 * s, upW, 20 * s, 7 * s);
+    ctx.fill();
+    ctx.strokeStyle = gHoriz;
+    ctx.lineWidth = 2.1 * s;
+    ctx.stroke();
+
+    // Sleek glossy black leather runner down the center with chrome stair bars
+    var carpW = 62 * s;
+    var cg = ctx.createLinearGradient(cx - carpW / 2, chairY - 4 * s, cx + carpW / 2, chairY + 36 * s);
+    cg.addColorStop(0, '#1f242c');
+    cg.addColorStop(0.35, '#0a0b0e');
+    cg.addColorStop(0.65, '#191d24');
+    cg.addColorStop(1, '#050608');
+    ctx.fillStyle = cg;
+    ctx.beginPath();
+    ctx.moveTo(cx - carpW / 2, chairY - 4 * s);
+    ctx.lineTo(cx + carpW / 2, chairY - 4 * s);
+    ctx.lineTo(cx + carpW * 0.62, chairY + 36 * s);
+    ctx.lineTo(cx - carpW * 0.62, chairY + 36 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#dce5f0';
+    ctx.lineWidth = 1.8 * s;
+    ctx.stroke();
+    // Mirror-gold stair rods on black leather runner
+    ctx.strokeStyle = gHoriz;
+    ctx.lineWidth = 2.6 * s;
+    ctx.beginPath();
+    ctx.moveTo(cx - carpW * 0.52, chairY + 12 * s); ctx.lineTo(cx + carpW * 0.52, chairY + 12 * s);
+    ctx.moveTo(cx - carpW * 0.58, chairY + 26 * s); ctx.lineTo(cx + carpW * 0.58, chairY + 26 * s);
+    ctx.stroke();
+
+    // --- Gangster Chrome-Silver & Glossy Black Leather Throne ---
+    var cw = 108 * s, ch = 134 * s;
+    var bx = cx - cw / 2, by = chairY - ch - 6 * s;
+
+    // Heavy chrome legs
+    ctx.fillStyle = cMetal;
+    ctx.strokeStyle = '#181d24';
+    ctx.lineWidth = 1.4 * s;
+    roundRect(ctx, bx + 6 * s, chairY - 12 * s, 13 * s, 26 * s, 4 * s); ctx.fill(); ctx.stroke();
+    roundRect(ctx, bx + cw - 19 * s, chairY - 12 * s, 13 * s, 26 * s, 4 * s); ctx.fill(); ctx.stroke();
+
+    // Sculpted polished chrome side wings / gothic blades
+    ctx.fillStyle = cMetal;
+    ctx.strokeStyle = '#1c2129';
+    ctx.lineWidth = 1.6 * s;
+    [-1, 1].forEach(function (dir) {
+      ctx.beginPath();
+      ctx.moveTo(cx + dir * (cw * 0.45), by + 20 * s);
+      ctx.bezierCurveTo(cx + dir * (cw * 0.74), by + 4 * s, cx + dir * (cw * 0.76), by + 44 * s, cx + dir * (cw * 0.58), by + 56 * s);
+      ctx.bezierCurveTo(cx + dir * (cw * 0.72), by + 68 * s, cx + dir * (cw * 0.68), by + 100 * s, cx + dir * (cw * 0.48), by + 106 * s);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Razor specular edge glint
+      ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+      ctx.lineWidth = 1.1 * s;
+      ctx.beginPath();
+      ctx.moveTo(cx + dir * (cw * 0.54), by + 16 * s);
+      ctx.quadraticCurveTo(cx + dir * (cw * 0.69), by + 34 * s, cx + dir * (cw * 0.58), by + 52 * s);
+      ctx.stroke();
+      ctx.strokeStyle = '#1c2129';
+      ctx.lineWidth = 1.6 * s;
+    });
+
+    // Heavy beveled mirror-chrome outer frame
+    ctx.fillStyle = cMetal;
+    ctx.beginPath();
+    ctx.moveTo(bx - 7 * s, chairY - 14 * s);
+    ctx.lineTo(bx - 7 * s, by + 28 * s);
+    ctx.quadraticCurveTo(bx - 7 * s, by - 4 * s, cx, by - 15 * s);
+    ctx.quadraticCurveTo(bx + cw + 7 * s, by - 4 * s, bx + cw + 7 * s, by + 28 * s);
+    ctx.lineTo(bx + cw + 7 * s, chairY - 14 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#15191f';
+    ctx.lineWidth = 2 * s;
+    ctx.stroke();
+    // Bright white specular bevel highlight along upper arch
+    ctx.strokeStyle = 'rgba(255,255,255,0.82)';
+    ctx.lineWidth = 1.4 * s;
+    ctx.beginPath();
+    ctx.moveTo(bx - 4 * s, by + 26 * s);
+    ctx.quadraticCurveTo(bx - 3 * s, by - 1 * s, cx, by - 12 * s);
+    ctx.quadraticCurveTo(bx + cw + 3 * s, by - 1 * s, bx + cw + 4 * s, by + 26 * s);
+    ctx.stroke();
+
+    // Chrome spike finials on top corners
+    [-1, 1].forEach(function (dir) {
+      var fx = cx + dir * (cw * 0.52);
+      ctx.fillStyle = cMetal;
+      ctx.strokeStyle = '#181d24';
+      ctx.lineWidth = 1.4 * s;
+      ctx.beginPath(); ctx.arc(fx, by + 8 * s, 7.8 * s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      // Glossy chrome orb specular dot
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.beginPath(); ctx.arc(fx - 2.3 * s, by + 5.5 * s, 2.2 * s, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = cMetal;
+      ctx.beginPath();
+      ctx.moveTo(fx - 4.2 * s, by + 3 * s);
+      ctx.lineTo(fx, by - 15 * s);
+      ctx.lineTo(fx + 4.2 * s, by + 3 * s);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+    });
+
+    // Two-tone Mirror-Gold & Iced-Out Diamond Crown Crest!
+    var crY = by - 13 * s;
+    ctx.fillStyle = gMetal;
+    ctx.strokeStyle = '#181d24';
+    ctx.lineWidth = 1.6 * s;
+    ctx.beginPath();
+    ctx.moveTo(cx - 28 * s, crY + 4 * s);
+    ctx.lineTo(cx - 34 * s, crY - 19 * s);
+    ctx.lineTo(cx - 14 * s, crY - 6 * s);
+    ctx.lineTo(cx, crY - 28 * s);
+    ctx.lineTo(cx + 14 * s, crY - 6 * s);
+    ctx.lineTo(cx + 34 * s, crY - 19 * s);
+    ctx.lineTo(cx + 28 * s, crY + 4 * s);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    // Chrome sphere tips on crown peaks
+    [[-34, -20], [0, -30], [34, -20]].forEach(function (pt) {
+      ctx.fillStyle = '#f5f9ff';
+      ctx.beginPath(); ctx.arc(cx + pt[0] * s, crY + pt[1] * s, 3.8 * s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    });
+    // Center faceted ice diamond + side diamonds
+    ctx.fillStyle = '#e8f6ff';
+    ctx.strokeStyle = '#5c7c99';
+    ctx.lineWidth = 1.1 * s;
+    ctx.beginPath();
+    ctx.moveTo(cx, crY - 15 * s);
+    ctx.lineTo(cx + 6.5 * s, crY - 7 * s);
+    ctx.lineTo(cx, crY + 1 * s);
+    ctx.lineTo(cx - 6.5 * s, crY - 7 * s);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    // Star glint on center diamond
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.3 * s;
+    ctx.beginPath();
+    ctx.moveTo(cx - 5 * s, crY - 9 * s); ctx.lineTo(cx + 5 * s, crY - 9 * s);
+    ctx.moveTo(cx, crY - 14 * s); ctx.lineTo(cx, crY - 4 * s);
+    ctx.stroke();
+    // Side ice gems
+    [-16, 16].forEach(function (ox) {
+      ctx.fillStyle = '#d9f0ff';
+      ctx.beginPath(); ctx.arc(cx + ox * s, crY - 4 * s, 3.4 * s, 0, Math.PI * 2); ctx.fill();
+    });
+
+    // --- Glossy Shiny Black Diamond-Tufted Leather Backrest ---
+    var lg = ctx.createRadialGradient(cx - 14 * s, by + ch * 0.25, 6 * s, cx, by + ch * 0.52, ch * 0.78);
+    lg.addColorStop(0.00, '#3a414d');
+    lg.addColorStop(0.22, '#1a1e24');
+    lg.addColorStop(0.55, '#0b0d11');
+    lg.addColorStop(1.00, '#030406');
+    ctx.fillStyle = lg;
+    ctx.beginPath();
+    ctx.moveTo(bx + 4 * s, chairY - 18 * s);
+    ctx.lineTo(bx + 4 * s, by + 30 * s);
+    ctx.quadraticCurveTo(bx + 4 * s, by + 6 * s, cx, by - 2 * s);
+    ctx.quadraticCurveTo(bx + cw - 4 * s, by + 6 * s, bx + cw - 4 * s, by + 30 * s);
+    ctx.lineTo(bx + cw - 4 * s, chairY - 18 * s);
+    ctx.closePath();
+    ctx.fill();
+
+    // Leather diamond tufting: soft puff specular highlights + deep creases + mirror-chrome studs
+    ctx.save();
+    ctx.clip();
+    // Diagonal glossy leather sheen sweep across the backrest
+    var sheen = ctx.createLinearGradient(bx, by, bx + cw, by + ch * 0.65);
+    sheen.addColorStop(0.00, 'rgba(255,255,255,0.00)');
+    sheen.addColorStop(0.32, 'rgba(220,235,255,0.16)');
+    sheen.addColorStop(0.45, 'rgba(255,255,255,0.28)');
+    sheen.addColorStop(0.58, 'rgba(200,220,245,0.07)');
+    sheen.addColorStop(1.00, 'rgba(255,255,255,0.00)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(bx, by - 10 * s, cw, ch + 10 * s);
+
+    // Individual puffy leather gloss highlights inside each diamond cell
+    for (var py = by + 18 * s; py < chairY - 18 * s; py += 24 * s) {
+      for (var px = cx - 36 * s; px <= cx + 36 * s; px += 24 * s) {
+        var puff = ctx.createRadialGradient(px - 3 * s, py - 14 * s, 1 * s, px, py - 10 * s, 11 * s);
+        puff.addColorStop(0, 'rgba(255,255,255,0.20)');
+        puff.addColorStop(0.5, 'rgba(180,200,225,0.05)');
+        puff.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = puff;
+        ctx.beginPath(); ctx.arc(px, py - 10 * s, 11 * s, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+
+    // Deep tufted leather creases
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.78)';
+    ctx.lineWidth = 1.6 * s;
+    for (var d = -140; d <= 140; d += 24) {
+      ctx.beginPath();
+      ctx.moveTo(cx + d * s, by - 10 * s);
+      ctx.lineTo(cx + (d + 110) * s, by + ch + 10 * s);
+      ctx.moveTo(cx + d * s, by - 10 * s);
+      ctx.lineTo(cx + (d - 110) * s, by + ch + 10 * s);
+      ctx.stroke();
+    }
+    // Sparkly faceted Emerald button studs at every leather tuft intersection!
+    for (var ty = by + 18 * s; ty < chairY - 22 * s; ty += 24 * s) {
+      for (var tx = cx - 36 * s; tx <= cx + 36 * s; tx += 24 * s) {
+        var lit = state.isReplay && state.stage.length > 0 && (state.stage[0].speaking || state.stage[0].talkTime > 0);
+        var ph = (tx * 0.11 + ty * 0.15);
+        var tw = 0.55 + 0.45 * Math.sin(state.time * (lit ? 7.2 : 4.5) + ph);
+        var flash = lit ? Math.pow(0.5 + 0.5 * Math.sin(state.time * 10.5 + ph * 1.9), 3) : 0;
+        // Subtle gold prong bezel
+        ctx.fillStyle = '#e5b73b';
+        ctx.beginPath(); ctx.arc(tx, ty, 3.8 * s, 0, Math.PI * 2); ctx.fill();
+        // Rich faceted emerald gem
+        var eg = ctx.createRadialGradient(tx - 1.0 * s, ty - 1.0 * s, 0.3 * s, tx, ty, 3.3 * s);
+        eg.addColorStop(0.00, '#d6ffea');
+        eg.addColorStop(0.32, '#1ce67d');
+        eg.addColorStop(0.72, '#068f48');
+        eg.addColorStop(1.00, '#023b1e');
+        ctx.fillStyle = eg;
+        ctx.beginPath();
+        ctx.moveTo(tx, ty - 3.2 * s);
+        ctx.lineTo(tx + 2.9 * s, ty);
+        ctx.lineTo(tx, ty + 3.2 * s);
+        ctx.lineTo(tx - 2.9 * s, ty);
+        ctx.closePath();
+        ctx.fill();
+        // Animated emerald star sparkle glint (pops brilliantly under the Host's spotlight!)
+        var sp = (2.8 + 2.8 * tw + (lit ? (3.2 + 5.0 * flash) : 0)) * s;
+        if (lit) {
+          var eh = ctx.createRadialGradient(tx, ty, 0, tx, ty, (5.5 + 5.5 * flash) * s);
+          eh.addColorStop(0, 'rgba(180,255,215,' + (0.55 + 0.4 * flash).toFixed(2) + ')');
+          eh.addColorStop(0.5, 'rgba(30,240,130,' + (0.28 + 0.25 * flash).toFixed(2) + ')');
+          eh.addColorStop(1, 'rgba(30,240,130,0)');
+          ctx.fillStyle = eh;
+          ctx.beginPath(); ctx.arc(tx, ty, (5.5 + 5.5 * flash) * s, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.strokeStyle = 'rgba(225,255,240,' + Math.min(1, 0.50 + 0.50 * tw + (lit ? 0.25 : 0)).toFixed(2) + ')';
+        ctx.lineWidth = Math.max(0.9, (lit ? 1.35 : 0.95) * s);
+        ctx.beginPath();
+        ctx.moveTo(tx - sp, ty); ctx.lineTo(tx + sp, ty);
+        ctx.moveTo(tx, ty - sp); ctx.lineTo(tx, ty + sp);
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath(); ctx.arc(tx - 0.8 * s, ty - 0.8 * s, 1.0 * s, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    // Inner mirror-gold piping along glossy black leather edge
+    ctx.strokeStyle = gMetal;
+    ctx.lineWidth = 1.9 * s;
+    ctx.beginPath();
+    ctx.moveTo(bx + 4 * s, chairY - 18 * s);
+    ctx.lineTo(bx + 4 * s, by + 30 * s);
+    ctx.quadraticCurveTo(bx + 4 * s, by + 6 * s, cx, by - 2 * s);
+    ctx.quadraticCurveTo(bx + cw - 4 * s, by + 6 * s, bx + cw - 4 * s, by + 30 * s);
+    ctx.lineTo(bx + cw - 4 * s, chairY - 18 * s);
+    ctx.stroke();
+
+    // Glossy black leather seat cushion with chrome rim & silver rivet studs
+    var sg = ctx.createLinearGradient(bx, chairY - 26 * s, bx, chairY + 2 * s);
+    sg.addColorStop(0.00, '#444c59');
+    sg.addColorStop(0.22, '#1c2027');
+    sg.addColorStop(0.60, '#090b0e');
+    sg.addColorStop(1.00, '#030405');
+    ctx.fillStyle = sg;
+    roundRect(ctx, bx - 8 * s, chairY - 24 * s, cw + 16 * s, 24 * s, 9 * s);
+    ctx.fill();
+    // Crisp specular leather highlight bar across top of seat
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    roundRect(ctx, bx - 2 * s, chairY - 21 * s, cw + 4 * s, 5 * s, 3 * s);
+    ctx.fill();
+    ctx.strokeStyle = cHoriz;
+    ctx.lineWidth = 2.4 * s;
+    roundRect(ctx, bx - 8 * s, chairY - 24 * s, cw + 16 * s, 24 * s, 9 * s);
+    ctx.stroke();
+    // Chrome rivet studs along front edge of cushion
+    for (var rx = bx - 1 * s; rx <= bx + cw + 1 * s; rx += 9 * s) {
+      ctx.fillStyle = '#dce6f2';
+      ctx.beginPath(); ctx.arc(rx, chairY - 4 * s, 2.0 * s, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(rx - 0.6 * s, chairY - 4.6 * s, 0.8 * s, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawReplayChairArms(cx, chairY, s) {
+    // Heavy mirror-chrome scrolled armrests with glossy black leather pads
+    var cw = 108 * s;
+    var bx = cx - cw / 2;
+    var cArm = chromeGrad(bx - 18 * s, chairY - 54 * s, bx + cw + 18 * s, chairY);
+    [-1, 1].forEach(function (dir) {
+      var ax = dir < 0 ? bx - 16 * s : bx + cw - 4 * s;
+      ctx.fillStyle = cArm;
+      ctx.strokeStyle = '#181d24';
+      ctx.lineWidth = 1.6 * s;
+      roundRect(ctx, ax, chairY - 50 * s, 20 * s, 36 * s, 8 * s);
+      ctx.fill(); ctx.stroke();
+      // Mirror-gold orb cap with bright specular reflection
+      ctx.fillStyle = mirrorGoldGrad(ax, chairY - 56 * s, ax + 20 * s, chairY - 36 * s);
+      ctx.beginPath();
+      ctx.arc(ax + 10 * s, chairY - 46 * s, 9.8 * s, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.88)';
+      ctx.beginPath(); ctx.arc(ax + 7 * s, chairY - 49 * s, 2.8 * s, 0, Math.PI * 2); ctx.fill();
+      // Glossy black leather armrest pad
+      var padG = ctx.createLinearGradient(ax + 3 * s, chairY - 42 * s, ax + 17 * s, chairY - 22 * s);
+      padG.addColorStop(0, '#3a424e');
+      padG.addColorStop(0.35, '#12151a');
+      padG.addColorStop(1, '#040507');
+      ctx.fillStyle = padG;
+      roundRect(ctx, ax + 3 * s, chairY - 42 * s, 14 * s, 20 * s, 5 * s);
+      ctx.fill();
+      // Iced-out diamond embedded in each gold armrest orb
+      drawDiamondSparkle(ax + 10 * s, chairY - 46 * s, 6.5 * s, dir < 0 ? 1.1 : 3.4);
+    });
+    // Animated sparkling diamonds across the crown, finials, wings, and seat rim
+    var ch = 134 * s, by = chairY - ch - 6 * s, crY = by - 13 * s;
+    drawDiamondSparkle(cx, crY - 8 * s, 10.5 * s, 0.2);
+    drawDiamondSparkle(cx - 16 * s, crY - 4 * s, 6.5 * s, 1.9);
+    drawDiamondSparkle(cx + 16 * s, crY - 4 * s, 6.5 * s, 4.1);
+    drawDiamondSparkle(cx, crY - 29 * s, 7.5 * s, 2.7);
+    drawDiamondSparkle(cx - cw * 0.52, by + 6 * s, 6.5 * s, 0.8);
+    drawDiamondSparkle(cx + cw * 0.52, by + 6 * s, 6.5 * s, 3.6);
+    drawDiamondSparkle(cx - cw * 0.60, by + 40 * s, 5.5 * s, 2.2);
+    drawDiamondSparkle(cx + cw * 0.60, by + 40 * s, 5.5 * s, 5.0);
+    drawDiamondSparkle(cx - 28 * s, chairY - 12 * s, 5.0 * s, 1.5);
+    drawDiamondSparkle(cx + 30 * s, chairY - 12 * s, 5.0 * s, 4.4);
+  }
+
+  function drawReplayHost(p) {
+    var chair = replayChairPos();
+    var s = L.stageScale * 1.02;
+    var r = 27 * s;
+    p.x = chair.x;
+    p.y = chair.y + 14 * s;
+    p.scale = s;
+    p.r = r;
+
+    var t = state.time + p.phase;
+    var talking = p.speaking;
+    var active = p.speaking || p.talkTime > 0;
+    var wave = active ? waveState(p) : 0;
+    var bob = Math.sin(t * 1.6) * 1.2 * s + (talking ? Math.sin(t * 9) * 2.0 * s : 0);
+
+    var cx = chair.x;
+    var seatY = chair.y - 16 * s;
+    var feetY = chair.y + 14 * s;
+    var hipY = seatY - 4 * s + bob * 0.3;
+    var shoulderY = hipY - 38 * s;
+    var headCy = shoulderY - r - 4 * s + bob;
+
+    drawReplayChairBack(cx, chair.y, s);
+
+    // Mirror-chrome silver mic stand right beside the throne
+    var mx = cx + 72 * s;
+    ctx.strokeStyle = '#dce6f2';
+    ctx.lineWidth = 2.8 * s;
+    ctx.beginPath(); ctx.moveTo(mx, feetY + 6 * s); ctx.lineTo(mx, headCy + r * 0.55); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(mx - 12 * s, feetY + 6 * s); ctx.lineTo(mx + 12 * s, feetY + 6 * s); ctx.stroke();
+    ctx.fillStyle = talking ? '#fff6bd' : '#f2c85b';
+    ctx.strokeStyle = '#1b2028';
+    ctx.lineWidth = 1.3 * s;
+    ctx.beginPath(); ctx.ellipse(mx, headCy + r * 0.42, 5.5 * s, 8.5 * s, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath(); ctx.arc(mx - 1.6 * s, headCy + r * 0.34, 1.8 * s, 0, Math.PI * 2); ctx.fill();
+
+    // Seated Host stick body (knees bent forward over the cushion, feet dangling down)
+    var limb = active ? '#fff1dc' : '#e6d6c4';
+    ctx.strokeStyle = limb;
+    ctx.lineWidth = 3.4 * s;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    // Torso
+    ctx.moveTo(cx, hipY); ctx.lineTo(cx, shoulderY + bob * 0.4);
+    // Left seated leg (thigh forward -> shin down)
+    ctx.moveTo(cx, hipY); ctx.lineTo(cx - 16 * s, seatY + 4 * s); ctx.lineTo(cx - 19 * s, feetY);
+    // Right seated leg
+    ctx.moveTo(cx, hipY); ctx.lineTo(cx + 16 * s, seatY + 4 * s); ctx.lineTo(cx + 19 * s, feetY);
+    ctx.stroke();
+
+    drawReplayChairArms(cx, chair.y, s);
+
+    var shY = shoulderY + 6 * s + bob * 0.4;
+    drawArms(cx, shY, s, t, talking, wave, limb);
+    if (p.vaderHold > 0) drawDarkHelmetBack(cx, headCy, r, active, p.vaderGold);
+    drawHead(p, cx, headCy, r, active);
+    if (p.vaderHold > 0) drawDarkHelmetFront(cx, headCy, r, p.vaderGold);
+
+    if (talking) drawSpeechArcs(p, mx, headCy + r * 0.42, r, s);
+
+    // Host name label below chair
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    var nameFont = Math.round(13 * Math.max(0.85, s));
+    ctx.font = '700 ' + nameFont + 'px ' + NAME_FONT_FAMILY;
+    var label = truncateGraphemes(p.handle ? '@' + p.handle : p.label, 18);
+    var labelY = feetY + 26 * s;
+    var lw = ctx.measureText(label).width + 14;
+    ctx.fillStyle = 'rgba(12, 6, 10, 0.72)';
+    roundRect(ctx, cx - lw / 2, labelY - 2, lw, nameFont + 6, 6);
+    ctx.fill();
+    ctx.fillStyle = active ? '#fff1dc' : '#f0e2d2';
+    ctx.fillText(label, cx, labelY + 1);
+
+    // Host talk timer + Psyoping!/Ranting!/Yammering/Speaking pill
+    if (active) {
+      var ws = (p.vaderHold > 0 && p.vaderGold) ? 'Psyoping!' : wave === 2 ? 'Ranting!' : wave === 1 ? 'Yammering' : (talking ? 'Speaking' : 'breath');
+      var txt = fmtTime(p.talkTime) + ' · ' + ws;
+      ctx.font = '700 ' + Math.round(12 * Math.max(0.85, s)) + 'px system-ui, sans-serif';
+      var tw = ctx.measureText(txt).width + 14;
+      var ly = headCy - r - (p.vaderHold > 0 ? Math.round(r * 1.12) + 26 : 26);
+      ctx.fillStyle = '#253344';
+      roundRect(ctx, cx - tw / 2, ly, tw, 22, 11);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(148, 178, 212, 0.75)';
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+      ctx.fillStyle = (p.vaderHold > 0 && p.vaderGold) ? '#ffe066' : wave === 2 ? '#ff8b7b' : wave === 1 ? '#ffd36b' : '#4fd18b';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, cx, ly + 11);
+    }
+  }
+
+  function drawGibberishBubble(cx, topY, s, seed) {
+    var bw = Math.round(46 * s), bh = Math.round(24 * s);
+    var bx = cx - bw / 2, by = topY - bh - 10 * s;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 252, 245, 0.94)';
+    ctx.strokeStyle = '#2a1822';
+    ctx.lineWidth = Math.max(1.2, 1.6 * s);
+    roundRect(ctx, bx, by, bw, bh, 9 * s);
+    ctx.fill();
+    ctx.stroke();
+    // Little pointer tail
+    ctx.beginPath();
+    ctx.moveTo(cx - 4 * s, by + bh - 1);
+    ctx.lineTo(cx, by + bh + 6 * s);
+    ctx.lineTo(cx + 5 * s, by + bh - 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(cx - 4 * s, by + bh);
+    ctx.lineTo(cx, by + bh + 6 * s);
+    ctx.lineTo(cx + 5 * s, by + bh);
+    ctx.stroke();
+    // Indiscernible comic squiggle lines inside the bubble
+    ctx.strokeStyle = '#3a2230';
+    ctx.lineWidth = Math.max(1.1, 1.5 * s);
+    ctx.lineCap = 'round';
+    var tAnim = state.time * 5 + seed;
+    for (var row = 0; row < 2; row++) {
+      var ry = by + (row === 0 ? bh * 0.36 : bh * 0.68);
+      var x0 = bx + 7 * s, x1 = bx + bw - (row === 0 ? 7 : 12) * s;
+      ctx.beginPath();
+      for (var sx = x0; sx <= x1; sx += 3 * s) {
+        var wy = ry + Math.sin(sx * 0.55 + tAnim + row * 2.1) * 2.1 * s;
+        if (sx === x0) ctx.moveTo(sx, wy);
+        else ctx.lineTo(sx, wy);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawReplayKid(p) {
+    var s = L.stageScale * 0.56;
+    var r = 18 * s;
+    var cx = p.rkX || W * 0.3;
+    var feetY = p.rkY || H * 0.75;
+    p.x = cx;
+    p.y = feetY;
+    p.scale = s;
+    p.r = r;
+
+    var hop = p.rkHop > 0 ? Math.sin(p.rkHop * Math.PI) * 14 * s : 0;
+    var stride = p.rkMoving ? Math.sin(p.rkWalkPhase) : 0;
+    var walkBob = p.rkMoving ? Math.abs(Math.cos(p.rkWalkPhase)) * 3.5 * s : Math.sin(state.time * 2 + p.phase) * 1.1 * s;
+    var hipY = feetY - 26 * s - hop - walkBob;
+    var shoulderY = hipY - 24 * s;
+    var headCy = shoulderY - r - 2 * s;
+
+    // Little shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.beginPath();
+    ctx.ellipse(cx, feetY + 2, 16 * s, 4 * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cute kid stick body + walking legs & swinging arms
+    ctx.strokeStyle = '#efe2d2';
+    ctx.lineWidth = Math.max(1.8, 2.6 * s);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, hipY); ctx.lineTo(cx, shoulderY);
+    // Legs
+    ctx.moveTo(cx, hipY); ctx.lineTo(cx - (7 + stride * 7) * s, feetY - hop * 0.6);
+    ctx.moveTo(cx, hipY); ctx.lineTo(cx + (7 - stride * 7) * s, feetY - hop * 0.6);
+    // Arms
+    var armY = shoulderY + 4 * s;
+    ctx.moveTo(cx, armY); ctx.lineTo(cx - 12 * s, armY + (9 - stride * 5) * s);
+    ctx.moveTo(cx, armY); ctx.lineTo(cx + 12 * s, armY + (9 + stride * 5) * s);
+    ctx.stroke();
+
+    drawHead(p, cx, headCy, r, false);
+
+    // Random indiscernible speech bubble when chattering
+    if (p.rkBubT > 0) {
+      drawGibberishBubble(cx, headCy - r, Math.max(0.75, L.stageScale * 0.85), p.rkBubSeed || 1);
+    }
+
+    // Small kid name tag
+    var nf = Math.max(9, Math.round(10.5 * Math.max(0.75, L.stageScale)));
+    ctx.font = '600 ' + nf + 'px ' + NAME_FONT_FAMILY;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    var lbl = truncateGraphemes(p.handle ? '@' + p.handle : p.label, 12);
+    var lw = ctx.measureText(lbl).width + 8;
+    ctx.fillStyle = 'rgba(12, 6, 10, 0.56)';
+    roundRect(ctx, cx - lw / 2, feetY + 4, lw, nf + 4, 4);
+    ctx.fill();
+    ctx.fillStyle = '#e8d8c8';
+    ctx.fillText(lbl, cx, feetY + 5);
+  }
+
+  function drawReplayBall() {
+    if (!replayBall) return;
+    var b = replayBall;
+    // Shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.34)';
+    ctx.beginPath();
+    ctx.ellipse(b.x, b.y + b.r * 0.85, b.r * 0.95, b.r * 0.35, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Classic colorful play ball
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.rotate(b.rot);
+    ctx.beginPath(); ctx.arc(0, 0, b.r, 0, Math.PI * 2); ctx.clip();
+    var cols = ['#ff5a5f', '#ffd36b', '#4cc9f0', '#ffffff'];
+    for (var i = 0; i < 4; i++) {
+      ctx.fillStyle = cols[i];
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, b.r + 1, i * Math.PI / 2, (i + 1) * Math.PI / 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.beginPath(); ctx.arc(-b.r * 0.28, -b.r * 0.28, b.r * 0.38, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(20,10,16,0.55)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.stroke();
+  }
+
   function draw() {
     ctx.drawImage(bg, 0, 0, W, H);
+    if (state.isReplay) {
+      drawEqualizer();
+      drawSpotlights();
+      // Depth-sort the Host in the chair, all wandering kid speakers, and the ball by Y
+      var items = [];
+      var chair = replayChairPos();
+      if (state.stage.length > 0) items.push({ y: chair.y + 14 * L.stageScale, kind: 'host', p: state.stage[0] });
+      for (var k = 0; k < state.crowd.length; k++) {
+        items.push({ y: state.crowd[k].rkY || H * 0.75, kind: 'kid', p: state.crowd[k] });
+      }
+      if (replayBall) items.push({ y: replayBall.y + replayBall.r, kind: 'ball' });
+      if (stageCat) items.push({ y: stageCat.y, kind: 'cat' });
+      items.sort(function (a, b) { return a.y - b.y; });
+      for (var ii = 0; ii < items.length; ii++) {
+        var it = items[ii];
+        if (it.kind === 'host') drawReplayHost(it.p);
+        else if (it.kind === 'kid') drawReplayKid(it.p);
+        else if (it.kind === 'cat') drawStageCat();
+        else drawReplayBall();
+      }
+      return;
+    }
     placeStage();
     placeCrowd();
     drawEqualizer();
@@ -1616,6 +2881,7 @@
     var crowdSorted = state.crowd.slice().sort(function (a, b) { return a.y - b.y; });
     for (i = 0; i < crowdSorted.length; i++) drawCrowdFigure(crowdSorted[i]);
     for (i = 0; i < state.stage.length; i++) drawStageFigure(state.stage[i]);
+    drawStageCat();
     drawReactions();
   }
 
@@ -2000,7 +3266,7 @@
       ctx.fillText(p.role === 'host' ? 'Host' : 'Co-host', cx, labelY + nameFont + 5);
     }
     if (active) {
-      var ws = wave === 2 ? 'Ranting!' : wave === 1 ? 'Yammering' : (talking ? 'Speaking' : 'breath');
+      var ws = (p.vaderHold > 0 && p.vaderGold) ? 'Psyoping!' : wave === 2 ? 'Ranting!' : wave === 1 ? 'Yammering' : (talking ? 'Speaking' : 'breath');
       var txt = fmtTime(p.talkTime) + ' · ' + ws;
       ctx.font = '700 ' + Math.round(12 * Math.max(0.8, s)) + 'px system-ui, sans-serif';
       var tw = ctx.measureText(txt).width + 14;
@@ -2161,7 +3427,7 @@
 
       var bio = p.bio || findPageBio(p.handle);
       if (bio && !p.bio) p.bio = bio;
-      ui.hcBio.textContent = bio || (hit.onStage ? 'Speaking in this X Space.' : 'Listening in this X Space.');
+      ui.hcBio.textContent = bio || (hit.onStage ? (state.isReplay ? 'Hosted this X space.' : 'Speaking in this X Space.') : (state.isReplay ? 'Spoke in this space.' : 'Listening in this X Space.'));
       hoveredBadgeSig = '';
     }
     var asleep = hit.onStage && !p.speaking && p.talkTime === 0 && p.silence >= SLEEP_SILENCE_SEC;
@@ -2225,7 +3491,7 @@
     var demo = state.demo || state.autoDemo;
     var status, dot;
     if (demo) { status = state.demo ? 'Demo Fallback' : 'Demo (no Space participants found)'; dot = ' dot demo'; }
-    else { status = 'Live from X Space'; dot = state.speakingCount ? ' dot on' : ' dot'; }
+    else { status = (state.isReplay ? 'Replay from X Space' : 'Live from X Space'); dot = state.speakingCount ? ' dot on' : ' dot'; }
     shadow.getElementById('topStatus').textContent = status;
     shadow.getElementById('topDot').className = 'dot' + dot;
     var sp = state.stage.filter(function (p) { return p.speaking; });
