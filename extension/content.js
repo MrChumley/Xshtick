@@ -233,12 +233,18 @@
   }
 
   // Walk up from an avatar image to the participant "tile" (the clickable cell holding avatar + name).
+  var scanTileCounts = null;
   function tileFor(img, root) {
     var el = img, best = img.parentElement || img;
     for (var depth = 0; depth < 7 && el && el !== root; depth++) {
       el = el.parentElement;
       if (!el) break;
-      var imgs = el.querySelectorAll('img[src*="profile_images"], img[src*="default_profile"]').length;
+      var imgs;
+      if (scanTileCounts && scanTileCounts.has(el)) imgs = scanTileCounts.get(el);
+      else {
+        imgs = el.querySelectorAll('img[src*="profile_images"], img[src*="default_profile"]').length;
+        if (scanTileCounts) scanTileCounts.set(el, imgs);
+      }
       if (imgs > 1) break; // reached a container holding several people
       best = el;
       var tr = el.getBoundingClientRect();
@@ -252,6 +258,7 @@
 
   function cleanSurrogates(s) {
     if (!s) return '';
+    if (!/[\uD800-\uDFFF]/.test(s)) return s;
     var out = '';
     for (var i = 0; i < s.length; i++) {
       var c = s.charCodeAt(i);
@@ -269,7 +276,17 @@
     return out;
   }
 
+  var truncatedLabels = new Map();
   function truncateGraphemes(str, max) {
+    var cacheKey = max + ':' + str;
+    var cached = truncatedLabels.get(cacheKey);
+    if (cached !== undefined) return cached;
+    var result = truncateGraphemesUncached(str, max);
+    if (truncatedLabels.size >= 256) truncatedLabels.clear();
+    truncatedLabels.set(cacheKey, result);
+    return result;
+  }
+  function truncateGraphemesUncached(str, max) {
     str = cleanSurrogates(str);
     if (!str) return '';
     if (graphemeSeg) {
@@ -359,9 +376,9 @@
     return '';
   }
 
-  function nameFor(tile, img) {
+  function nameFor(tile, img, textBits) {
     var alt = cleanSurrogates((img.getAttribute('alt') || '').trim());
-    var all = ownTextBits(tile);
+    var all = textBits || ownTextBits(tile);
     var bits = all.filter(function (t) { return !ROLE_RE.test(t) && !/^@/.test(t) && t.length < 60; });
     var handle = '';
     for (var i = 0; i < all.length; i++) { var m = /^@([A-Za-z0-9_]{1,15})$/.exec(all[i]); if (m) { handle = m[1]; break; } }
@@ -444,6 +461,12 @@
     var sigParts = [];
     var ringFound = false, svgWave = false, textFlag = false, eqBars = 0;
 
+    var styles = new Map();
+    function styleOf(n) {
+      var cs = styles.get(n);
+      if (!cs) { cs = getComputedStyle(n); styles.set(n, cs); }
+      return cs;
+    }
     for (var i = 0; i < nodes.length; i++) {
       var n = nodes[i];
       var aria = ((n.getAttribute && (n.getAttribute('aria-label') || '')) + ' ' + (n.getAttribute && (n.getAttribute('title') || ''))).toLowerCase();
@@ -454,7 +477,7 @@
         var t = (n.textContent || '').trim().toLowerCase();
         if (t === 'speaking' || t === 'talking') textFlag = true;
         if (n.tagName === 'SPAN' || n.tagName === 'DIV') {
-          var bcs = getComputedStyle(n);
+          var bcs = styleOf(n);
           var bbg = parseRGB(bcs.backgroundColor);
           if (bbg && bbg.a > 0.2 && saturation(bbg) > 0.35) {
             var br = n.getBoundingClientRect();
@@ -471,7 +494,7 @@
         var label = aria;
         if ((bars >= 3 || (paths >= 3 && anim)) && (anim || /speak|talk|audio|sound|voice/.test(label))) svgWave = true;
         if (/speak|talk/.test(label)) svgWave = true;
-        var scs = getComputedStyle(n);
+        var scs = styleOf(n);
         var scol = parseRGB(scs.color) || parseRGB(scs.fill);
         if (bars >= 3 && scol && scol.a > 0.2 && saturation(scol) > 0.35) svgWave = true;
       }
@@ -479,7 +502,7 @@
       // ring / pulse around the avatar: colored border, outline, box-shadow, or pulsing colored circle
       var p2 = img.parentElement && img.parentElement.parentElement;
       if (n === img || n.contains(img) || (img.parentElement && img.parentElement.contains(n)) || (p2 && p2.contains(n))) {
-        var cs = getComputedStyle(n);
+        var cs = styleOf(n);
         var bg = parseRGB(cs.backgroundColor);
         if (n !== img && bg && bg.a > 0.15 && saturation(bg) > 0.4) {
           var nr = n.getBoundingClientRect(), ir = img.getBoundingClientRect();
@@ -540,6 +563,11 @@
   // Full scan. Returns { root, found, people: [...] }
   var prevSig = new Map(); // key -> { sig, changes: [timestamps] }
   function scanSpace() {
+    scanTileCounts = new Map();
+    try { return scanSpaceContents(); }
+    finally { scanTileCounts = null; }
+  }
+  function scanSpaceContents() {
     var root = findSpaceRoot();
     var result = { root: root, found: !!root, people: [], rolesSeen: false, anonymous: false };
     if (!root) return result;
@@ -555,11 +583,12 @@
       if (img.closest('#xshtick-host')) continue;
       var tile = tileFor(img, root);
       var src = img.currentSrc || img.src || '';
-      var nm = nameFor(tile, img);
+      var textBits = ownTextBits(tile);
+      var nm = nameFor(tile, img, textBits);
       var key = pfpKey(src) || ('name:' + nm.name);
       if (byKey.has(key)) continue;
 
-      var bits = ownTextBits(tile);
+      var bits = textBits;
       var role = roleFromText(bits);
       var ariaAll = ((tile.getAttribute('aria-label') || '') + ' ' + (img.getAttribute('aria-label') || '')).toLowerCase();
       if (!role) {
@@ -627,12 +656,12 @@
     var leaves = tile.querySelectorAll('span, div');
     for (var j = 0; j < leaves.length && j < 80; j++) {
       var n = leaves[j];
-      if (n.children.length > 0 || !visible(n)) continue;
-      if (n.closest('[role="menu"], [role="menuitem"]')) continue;
+      if (n.children.length > 0) continue;
       var t = (n.textContent || '').trim();
-      if (t && t.length <= 6 && EMOJI_CHAR_RE.test(t) && !/[A-Za-z0-9]/.test(t)) {
-        found.push({ emoji: t, node: n });
-      }
+      if (!t || t.length > 6 || !EMOJI_CHAR_RE.test(t) || /[A-Za-z0-9]/.test(t)) continue;
+      if (!visible(n)) continue;
+      if (n.closest('[role="menu"], [role="menuitem"]')) continue;
+      found.push({ emoji: t, node: n });
     }
     return found;
   }
@@ -859,6 +888,8 @@
 
   var canvas, ctx, bg, bgCtx;
   var W = 0, H = 0, VH = 0, DPR = 1;
+  var renderScale = 1, qualityTime = 0, qualityFrames = 0, qualityGoodTime = 0;
+  var qualityRecoveryDelay = 15000;
   var L = {};
 
   var state = {
@@ -914,13 +945,39 @@
     loadImage(p);
     return p;
   }
+  function releasePersonImage(p) {
+    var img = p.pendingImg || p.img;
+    if (img) {
+      img.onload = null;
+      img.onerror = null;
+      if (p.pendingImg) { try { img.removeAttribute('src'); } catch (e) {} }
+    }
+    p.pendingImg = null;
+    p.img = null;
+    p.imgOk = false;
+    if (p.headCache) {
+      p.headCache.canvas.width = 0;
+      p.headCache.canvas.height = 0;
+      p.headCache = null;
+    }
+  }
+
   function loadImage(p) {
-    p.imgOk = false; p.img = null;
+    releasePersonImage(p);
     if (!p.imgUrl) return;
     var img = new Image();
     img.decoding = 'async';
-    img.onload = function () { if (img.naturalWidth > 1) { p.img = img; p.imgOk = true; } };
+    p.pendingImg = img;
+    img.onload = function () {
+      if (p.pendingImg !== img) return;
+      p.pendingImg = null;
+      img.onload = null; img.onerror = null;
+      if (img.naturalWidth > 1) { p.img = img; p.imgOk = true; }
+    };
     img.onerror = function () {
+      if (p.pendingImg !== img) return;
+      p.pendingImg = null;
+      img.onload = null; img.onerror = null;
       // fall back to the original size once, then to gradient + initials
       if (/_200x200\./.test(p.imgUrl) && p.origUrl && p.origUrl !== p.imgUrl) { p.imgUrl = p.origUrl; loadImage(p); }
       else p.imgOk = false;
@@ -984,6 +1041,7 @@
         mkEl('div', { 'class': 'chip-pill', id: 'topSpeaker' }, ['🎙 —'])
       ]),
       mkEl('div', { 'class': 'top-actions' }, [
+        mkEl('button', { 'class': 'size-btn', id: 'sizeBtn', type: 'button', title: 'Gutter mode (dock in left margin)', 'aria-label': 'Toggle Gutter or Full stage mode' }, ['◧']),
         mkEl('button', { 'class': 'sfx-btn', id: 'sfxBtn', type: 'button', title: 'Mute stage sounds', 'aria-label': 'Mute stage sounds', 'aria-pressed': 'false' }, ['🔊']),
         mkEl('button', { 'class': 'close-x', id: 'closeX', type: 'button', title: 'Close (Esc)' }, ['✕ Close'])
       ]),
@@ -1018,10 +1076,14 @@
     ui.hcHandle = shadow.getElementById('hcHandle');
     ui.hcBadges = shadow.getElementById('hcBadges');
     ui.hcBio = shadow.getElementById('hcBio');
+    ui.sizeBtn = shadow.getElementById('sizeBtn');
+    ui.closeX = shadow.getElementById('closeX');
     ui.sfxBtn = shadow.getElementById('sfxBtn');
     updateSfxBtn();
+    updateSizeBtn();
+    ui.sizeBtn.addEventListener('click', toggleWindowMode);
     ui.sfxBtn.addEventListener('click', toggleSfxMute);
-    shadow.getElementById('closeX').addEventListener('click', closeOverlay);
+    ui.closeX.addEventListener('click', closeOverlay);
     canvas.addEventListener('pointermove', onCanvasHover);
     canvas.addEventListener('pointerleave', hideHoverCard);
 
@@ -1029,6 +1091,97 @@
     ['keydown', 'keyup', 'keypress'].forEach(function (type) {
       ui.overlay.addEventListener(type, function (e) { e.stopPropagation(); });
     });
+  }
+
+  // ------------------------------------------------------------------ Two-mode layout: Full or Gutter
+  var LAYOUT_KEY = 'xshtick_layout_v1';
+  var winMode = 'full'; // 'full' | 'sidebar' (Gutter)
+  try {
+    var savedLay = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null');
+    if (savedLay && (savedLay.mode === 'full' || savedLay.mode === 'sidebar')) {
+      winMode = savedLay.mode;
+    }
+  } catch (e) {}
+
+  function saveWindowLayout() {
+    try { localStorage.setItem(LAYOUT_KEY, JSON.stringify({ mode: winMode })); } catch (e) {}
+  }
+
+  function updateSizeBtn() {
+    if (!ui.sizeBtn) return;
+    if (winMode === 'full') {
+      ui.sizeBtn.textContent = '◧';
+      ui.sizeBtn.title = 'Gutter mode (dock in left margin)';
+    } else {
+      ui.sizeBtn.textContent = '⤢';
+      ui.sizeBtn.title = 'Full stage mode';
+    }
+  }
+
+  function computeGutterRect() {
+    var vw = window.innerWidth || 1280;
+    var vh = window.innerHeight || 800;
+
+    // Always dock in the left margin to the left of X's Home / Explore nav column.
+    var navLeft = 0;
+    var probes = [
+      'header[role="banner"] a[aria-label="X"]',
+      '[data-testid="AppTabBar_Home_Link"]',
+      'header[role="banner"] a[href="/home"]',
+      'header[role="banner"] nav[aria-label="Primary"]',
+      'header[role="banner"] nav'
+    ];
+    for (var i = 0; i < probes.length; i++) {
+      var el = document.querySelector(probes[i]);
+      if (el) {
+        var r = el.getBoundingClientRect();
+        if (r && r.left > 80) { navLeft = r.left; break; }
+      }
+    }
+    if (!navLeft) {
+      var mainCol = document.querySelector('[data-testid="primaryColumn"], main[role="main"]');
+      if (mainCol) {
+        var mr = mainCol.getBoundingClientRect();
+        if (mr && mr.left > 360) navLeft = mr.left - 275;
+      }
+    }
+
+    var width = navLeft >= 260
+      ? Math.round(Math.min(480, Math.max(280, navLeft - 24)))
+      : Math.round(Math.min(420, Math.max(300, vw * 0.22)));
+
+    return {
+      left: 10,
+      top: 10,
+      width: width,
+      height: Math.max(360, vh - 20)
+    };
+  }
+  function applyWindowLayout() {
+    if (!ui.overlay) return;
+    if (winMode === 'full') {
+      ui.overlay.classList.remove('custom-rect');
+      ui.overlay.style.left = '';
+      ui.overlay.style.top = '';
+      ui.overlay.style.width = '';
+      ui.overlay.style.height = '';
+    } else {
+      var rect = computeGutterRect();
+      ui.overlay.classList.add('custom-rect');
+      ui.overlay.style.left = rect.left + 'px';
+      ui.overlay.style.top = rect.top + 'px';
+      ui.overlay.style.width = rect.width + 'px';
+      ui.overlay.style.height = rect.height + 'px';
+    }
+    updateSizeBtn();
+    resize();
+  }
+
+  function toggleWindowMode(e) {
+    if (e) e.stopPropagation();
+    winMode = (winMode === 'full') ? 'sidebar' : 'full';
+    saveWindowLayout();
+    applyWindowLayout();
   }
 
   // ------------------------------------------------------------------ Wilhelm scream synth (from Artillery)
@@ -1240,10 +1393,11 @@
     elevateXLayers();
     ui.overlay.classList.add('open');
     ui.pill.classList.remove('show');
-    resize();
+    applyWindowLayout();
     poll();
     pollTimer = setInterval(poll, POLL_MS);
     lastFrame = -Infinity;
+    qualityTime = 0; qualityFrames = 0; qualityGoodTime = 0;
     rafId = requestAnimationFrame(loop);
   }
 
@@ -1253,6 +1407,7 @@
     restoreXLayers();
     ui.overlay.classList.remove('open');
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (resizeTimer) { clearTimeout(resizeTimer); resizeTimer = null; }
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
     state.reactions.length = 0;
     state.reactByPerson.clear();
@@ -1266,11 +1421,60 @@
     state.isReplay = false;
     replayBall = null;
     wilStop();
-    people.forEach(function (p) { p.talkTime = 0; p.silence = 0; p.vaderHold = 0; p.vaderGold = false; p.speaking = false; p.detected = false; });
+    people.forEach(function (p) {
+      p.talkTime = 0; p.silence = 0; p.vaderHold = 0; p.vaderGold = false;
+      p.speaking = false; p.detected = false; releasePersonImage(p);
+    });
+    people.clear();
+    state.stage.length = 0;
+    state.crowd.length = 0;
+    prevSig.clear();
+    tileBaseEmojis.clear();
+    tilePrevEmojis.clear();
+    recentReactAt.clear();
+    lastScan = null;
     hideHoverCard();
+    if (ui.hcPfp) ui.hcPfp.removeAttribute('src');
+    ['hcBadges', 'hcName', 'hcHandle', 'hcBio'].forEach(function (id) {
+      if (ui[id]) ui[id].textContent = '';
+    });
     releaseAudioTap();
     attachReactionObserver(null);
+    clearPollScanCache();
+    cachedSpaceRoot = null;
+    truncatedLabels.clear();
+    if (demoStage) demoStage.forEach(releasePersonImage);
+    if (demoCrowd) demoCrowd.forEach(releasePersonImage);
+    stageCat = null;
+    eqVals.fill(0);
+    state.crowdTotal = 0;
+    state.detectedStage = 0;
+    state.detectedCrowd = 0;
+    state.speakingCount = 0;
+    state.level = 0;
+    state.anySpeaking = false;
+    // Free the full-size backing stores while the overlay is hidden.
+    if (canvas) { canvas.width = 0; canvas.height = 0; }
+    if (bg) { bg.width = 0; bg.height = 0; }
+    suspendAudioContext(audioCtx);
+    suspendAudioContext(sfxCtx);
     updatePill();
+  }
+
+  function suspendAudioContext(ac) {
+    if (!ac || ac.state !== 'running') return;
+    try {
+      var result = ac.suspend();
+      if (result && result.then) {
+        result.then(function () {
+          // A quick reopen can happen before the asynchronous suspend finishes.
+          if (overlayOpen && ac.state === 'suspended') {
+            var resumed = ac.resume();
+            if (resumed && resumed.catch) resumed.catch(function () {});
+          }
+        }).catch(function () {});
+      }
+    } catch (e) {}
   }
 
   // Escape closes. Capture phase so it works wherever focus is,
@@ -1285,12 +1489,84 @@
 
   // ------------------------------------------------------------------ polling
   var lastScan = null;
+
+  function pruneTransientCaches() {
+    var activeKeys = null;
+    if (people.size > 180 || prevSig.size > 180 || tileBaseEmojis.size > 180) {
+      activeKeys = new Set();
+      for (var si = 0; si < state.stage.length; si++) activeKeys.add(state.stage[si].key);
+      for (var ci = 0; ci < state.crowd.length; ci++) activeKeys.add(state.crowd[ci].key);
+    }
+    if (activeKeys && people.size > 180) {
+      people.forEach(function (p, k) {
+        if (!activeKeys.has(k)) { releasePersonImage(p); people.delete(k); }
+      });
+    }
+    if (activeKeys && prevSig.size > 180) {
+      prevSig.forEach(function (_v, k) { if (!activeKeys.has(k)) prevSig.delete(k); });
+    }
+    if (activeKeys && tileBaseEmojis.size > 180) {
+      tileBaseEmojis.forEach(function (_v, k) { if (!activeKeys.has(k)) tileBaseEmojis.delete(k); });
+      tilePrevEmojis.forEach(function (_v, k) { if (!activeKeys.has(k)) tilePrevEmojis.delete(k); });
+    }
+    if (recentReactAt.size > 120) {
+      var cutoff = performance.now() - 10000;
+      recentReactAt.forEach(function (ts, k) { if (ts < cutoff) recentReactAt.delete(k); });
+    }
+  }
+
+  // Reuse a recent scan only while the Space DOM is unchanged.
+  // Periodic full scans also catch changes caused solely by CSS animations.
+  var pollScanCache = null, pollScanAt = 0, pollScanUrl = '', pollScanObserver = null;
+
+  function clearPollScanCache() {
+    if (pollScanObserver) { pollScanObserver.disconnect(); pollScanObserver = null; }
+    pollScanCache = null;
+    pollScanAt = 0;
+    pollScanUrl = '';
+  }
+
+  function scanMutationsAffectCache(records) {
+    if (!pollScanCache || !pollScanCache.root) return false;
+    var root = pollScanCache.root;
+    for (var i = 0; i < records.length; i++) {
+      var m = records[i], t = m.target;
+      if (root === t || root.contains(t)) return true;
+      if (m.type === 'attributes' && t.contains && t.contains(root)) return true;
+      if (t === document.head || (document.head && document.head.contains(t))) return true;
+    }
+    return false;
+  }
+
+  function scanForPoll() {
+    var now = performance.now();
+    if (pollScanObserver && scanMutationsAffectCache(pollScanObserver.takeRecords())) pollScanAt = -Infinity;
+    if (pollScanCache && pollScanCache.root && pollScanCache.root.isConnected &&
+        pollScanUrl === location.href && now - pollScanAt < 1000) {
+      return pollScanCache;
+    }
+    var scan = scanSpace();
+    pollScanCache = scan.found && scan.people.length ? scan : null;
+    pollScanAt = now;
+    pollScanUrl = location.href;
+    if (pollScanCache && !pollScanObserver && typeof MutationObserver !== 'undefined') {
+      pollScanObserver = new MutationObserver(function (records) {
+        if (scanMutationsAffectCache(records)) pollScanAt = -Infinity;
+      });
+      pollScanObserver.observe(document.documentElement, {
+        childList: true, subtree: true, attributes: true, characterData: true
+      });
+    }
+    return scan;
+  }
+
   function poll() {
     if (!overlayOpen) return;
     var scan;
-    try { scan = scanSpace(); } catch (e) { scan = { root: null, found: false, people: [], rolesSeen: false }; }
+    try { scan = scanForPoll(); } catch (e) { clearPollScanCache(); scan = { root: null, found: false, people: [], rolesSeen: false }; }
     lastScan = scan;
     applyScan(scan);
+    pruneTransientCaches();
     if (DEBUG && host) {
       try { host.dataset.scan = JSON.stringify(window.__xshtick.scan()); host.dataset.state = JSON.stringify(window.__xshtick.state()); } catch (e) {}
     }
@@ -1467,7 +1743,7 @@
   // ================================================================== layout + backdrop (from index.html)
   function resize() {
     if (!canvas) return;
-    DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+    DPR = Math.min(window.devicePixelRatio || 1, 1.5) * renderScale;
     W = (ui.overlay && ui.overlay.clientWidth) ? ui.overlay.clientWidth : window.innerWidth;
     VH = (ui.overlay && ui.overlay.clientHeight) ? ui.overlay.clientHeight : window.innerHeight;
     H = VH;
@@ -1477,13 +1753,19 @@
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     bgCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
 
+    var narrow = W < 560;
     var portrait = H > W * 1.1;
-    L.stageTop = H * (portrait ? 0.50 : 0.56);
-    L.stageBack = H * (portrait ? 0.43 : 0.48);
-    L.curtainW = Math.max(40, W * (portrait ? 0.10 : 0.13));
-    L.trussY = H * 0.07;
-    L.stageScale = Math.max(0.55, Math.min(1.35, Math.min(W / 1100, H / 680)));
-    L.crowdScale = L.stageScale * 0.72;
+    L.narrow = narrow;
+    if (ui.overlay) ui.overlay.classList.toggle('compact', narrow);
+    if (ui.closeX) ui.closeX.textContent = narrow ? '✕' : '✕ Close';
+    L.stageTop = H * (narrow ? 0.50 : (portrait ? 0.50 : 0.56));
+    L.stageBack = H * (narrow ? 0.30 : (portrait ? 0.43 : 0.48));
+    L.curtainW = narrow ? Math.max(18, W * 0.065) : Math.max(40, W * (portrait ? 0.10 : 0.13));
+    L.trussY = H * (narrow ? 0.06 : 0.07);
+    L.stageScale = narrow
+      ? Math.max(0.46, Math.min(0.86, Math.min(W / 620, H / 720)))
+      : Math.max(0.55, Math.min(1.35, Math.min(W / 1100, H / 680)));
+    L.crowdScale = L.stageScale * (narrow ? 0.78 : 0.72);
     renderBackdrop();
   }
 
@@ -1811,18 +2093,44 @@
   // ================================================================== drawing (from index.html)
   function placeStage() {
     var n = state.stage.length;
-    var left = L.curtainW + W * 0.06, right = W - L.curtainW - W * 0.06;
-    for (var i = 0; i < n; i++) {
-      var p = state.stage[i];
-      p.x = n === 1 ? W / 2 : left + (right - left) * (i + 0.5) / n;
-      p.y = L.stageTop - 8 * L.stageScale;
-      p.scale = L.stageScale * (n > 8 ? 0.7 : n > 6 ? 0.8 : n > 4 ? 0.9 : 1);
-      p.r = 26 * p.scale;
+    var left = L.curtainW + W * (L.narrow ? 0.05 : 0.06);
+    var right = W - L.curtainW - W * (L.narrow ? 0.05 : 0.06);
+    if (L.narrow && n > 4) {
+      var rows = n > 8 ? 3 : 2;
+      var perRow = Math.ceil(n / rows);
+      var yBack = L.stageBack + (L.stageTop - L.stageBack) * 0.22;
+      var yFront = L.stageTop - 8 * L.stageScale;
+      for (var i = 0; i < n; i++) {
+        var p = state.stage[i];
+        var row = Math.min(rows - 1, Math.floor(i / perRow));
+        var col = i - row * perRow;
+        var rowCount = Math.min(perRow, n - row * perRow);
+        // Put row 0 (Host, Co-host, primary speakers) in the front row (frac = 1) and overflow speakers behind them
+        var frac = rows === 1 ? 1 : 1 - row / (rows - 1);
+        var inset = row * 10;
+        var rL = left + inset, rR = right - inset;
+        p.x = rowCount === 1 ? W / 2 : rL + (rR - rL) * (col + 0.5) / rowCount;
+        p.y = yBack + (yFront - yBack) * frac;
+        p.scale = L.stageScale * (0.80 + 0.16 * frac) * (perRow >= 5 ? 0.84 : 0.94);
+        p.r = 25 * p.scale;
+      }
+      return;
+    }
+    for (var j = 0; j < n; j++) {
+      var sp = state.stage[j];
+      sp.x = n === 1 ? W / 2 : left + (right - left) * (j + 0.5) / n;
+      sp.y = L.stageTop - 8 * L.stageScale;
+      sp.scale = L.stageScale * (n > 8 ? 0.7 : n > 6 ? 0.8 : n > 4 ? 0.9 : 1);
+      sp.r = 26 * sp.scale;
     }
   }
 
+  function visibleCrowdLimit() {
+    return L.narrow ? 30 : MAX_CROWD;
+  }
+
   function placeCrowd() {
-    var n = state.crowd.length;
+    var n = Math.min(state.crowd.length, visibleCrowdLimit());
     if (!n) { state.crowdSlots.length = 0; return; }
     // Sync persistent seat order with current crowd members
     var present = new Set();
@@ -1841,7 +2149,7 @@
     var indexOfKey = new Map();
     for (var m = 0; m < slots.length; m++) indexOfKey.set(slots[m], m);
 
-    var rows = n > 42 ? 4 : n > 24 ? 3 : n > 8 ? 2 : 1;
+    var rows = L.narrow ? (n > 20 ? 5 : n > 14 ? 4 : n > 8 ? 3 : n > 4 ? 2 : 1) : (n > 42 ? 4 : n > 24 ? 3 : n > 8 ? 2 : 1);
     var perRow = Math.ceil(n / rows);
     var top = L.stageTop + H * 0.045;
     var avail = H - top;
@@ -1863,7 +2171,10 @@
       // Slight theater-style stagger on alternating rows
       var stagger = (rows > 1 && row % 2 === 1) ? 0.22 : 0;
       p.homeX = margin + usableW * ((j + 0.5 + stagger) / (count + (stagger ? 0.44 : 0)));
-      p.homeY = rows === 1 ? top + avail * 0.88 : top + avail * (0.34 + 0.61 * depthT);
+      var maxRows = L.narrow ? 5 : 4;
+      var frontFrac = 0.22;
+      var backFrac = Math.min(0.88, frontFrac + (rows - 1) * ((0.88 - frontFrac) / Math.max(1, maxRows - 1)));
+      p.homeY = rows === 1 ? top + avail * frontFrac : top + avail * (frontFrac + (backFrac - frontFrac) * depthT);
       p.row = row;
       if (!p.placed) {
         p.x = p.homeX;
@@ -2009,7 +2320,7 @@
     var floorBot = H - 34;
     return {
       x: W * 0.5,
-      y: floorTop + (floorBot - floorTop) * 0.44
+      y: floorTop + (floorBot - floorTop) * (L.narrow ? 0.34 : 0.44)
     };
   }
 
@@ -2037,8 +2348,8 @@
 
   function updateReplayStage(dt) {
     if (!W || !H) return;
-    var xMin = L.curtainW + 34;
-    var xMax = W - L.curtainW - 34;
+    var xMin = L.curtainW + (L.narrow ? 18 : 34);
+    var xMax = W - L.curtainW - (L.narrow ? 18 : 34);
     var yMin = L.stageBack + 44;
     var yMax = H - 36;
     if (xMax <= xMin + 20 || yMax <= yMin + 20) return;
@@ -2878,9 +3189,10 @@
     drawSpotlights();
     drawMoshFloor();
     var i;
-    var crowdSorted = state.crowd.slice().sort(function (a, b) { return a.y - b.y; });
+    var crowdSorted = state.crowd.slice(0, visibleCrowdLimit()).sort(function (a, b) { return a.y - b.y; });
     for (i = 0; i < crowdSorted.length; i++) drawCrowdFigure(crowdSorted[i]);
-    for (i = 0; i < state.stage.length; i++) drawStageFigure(state.stage[i]);
+    var stageSorted = state.stage.slice().sort(function (a, b) { return a.y - b.y; });
+    for (i = 0; i < stageSorted.length; i++) drawStageFigure(stageSorted[i]);
     drawStageCat();
     drawReactions();
   }
@@ -2889,8 +3201,19 @@
   var eqVals = new Float32Array(EQ_N);
   var audioCtx = null, analyser = null, freqData = null, tappedMedia = null, tappedSrcNode = null, lastAudioTry = 0, realAudioSeen = false, lastRealAudioAt = 0;
 
+  var ownedCaptureStream = null;
+
+  function stopOwnedCapture(stream) {
+    if (!stream) return;
+    try { stream.getTracks().forEach(function (track) { try { track.stop(); } catch (e) {} }); } catch (e) {}
+  }
+
   function releaseAudioTap() {
     if (tappedSrcNode) { try { tappedSrcNode.disconnect(); } catch (e) {} tappedSrcNode = null; }
+    if (analyser) { try { analyser.disconnect(); } catch (e) {} }
+    // Only stop streams created by Xshtick; srcObject streams belong to X.
+    stopOwnedCapture(ownedCaptureStream);
+    ownedCaptureStream = null;
     analyser = null;
     freqData = null;
     tappedMedia = null;
@@ -2923,34 +3246,44 @@
       if (el === tappedMedia && el.paused) continue;
       if (el.paused && !el.srcObject) continue;
       if (el.muted || el.volume === 0) continue;
+      var stream = null;
+      var owned = false;
       try {
-        var stream = null;
         if (el.srcObject && el.srcObject.getAudioTracks && el.srcObject.getAudioTracks().length) {
           stream = el.srcObject;
         } else if (typeof el.captureStream === 'function') {
           stream = el.captureStream();
+          owned = true;
         } else if (typeof el.mozCaptureStream === 'function') {
           stream = el.mozCaptureStream();
+          owned = true;
         }
         if (!stream) continue;
-        if (stream.getAudioTracks && stream.getAudioTracks().length === 0) continue;
+        if (stream.getAudioTracks && stream.getAudioTracks().length === 0) {
+          if (owned) stopOwnedCapture(stream);
+          continue;
+        }
         var AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return;
+        if (!AC) { if (owned) stopOwnedCapture(stream); return; }
         if (!audioCtx) audioCtx = new AC();
         if (audioCtx.state === 'suspended') audioCtx.resume();
         releaseAudioTap();
         var src = audioCtx.createMediaStreamSource(stream);
         var an = audioCtx.createAnalyser();
-        an.fftSize = 128;
+        an.fftSize = 1024;
         an.smoothingTimeConstant = 0.72;
         src.connect(an);
         tappedSrcNode = src;
+        ownedCaptureStream = owned ? stream : null;
         analyser = an;
         freqData = new Uint8Array(an.frequencyBinCount);
         tappedMedia = el;
         lastRealAudioAt = now;
         return;
-      } catch (e) {}
+      } catch (e) {
+        if (owned && ownedCaptureStream !== stream) stopOwnedCapture(stream);
+        releaseAudioTap();
+      }
     }
   }
 
@@ -2980,13 +3313,45 @@
     var base = L.stageBack - 4;
     var maxH = H * 0.22;
     var bw = wTot / EQ_N;
+    var sr = (audioCtx && audioCtx.sampleRate) ? audioCtx.sampleRate : 48000;
+    var fLen = freqData ? freqData.length : 256;
+    if (!drawEqualizer._tbl || drawEqualizer._sr !== sr || drawEqualizer._len !== fLen) {
+      var nyq = sr * 0.5;
+      var fMin = 80, fMax = 3400, logRatio = fMax / fMin;
+      var tbl = [];
+      for (var j = 0; j < EQ_N; j++) {
+        var tj = EQ_N > 1 ? (j / (EQ_N - 1)) : 0.5;
+        // Mild center preference (0.78..1.00) so left bass and right treble stay clearly distinct
+        var cw = 0.78 + 0.22 * Math.exp(-Math.pow((tj - 0.5) / 0.48, 2));
+        var fLo = fMin * Math.pow(logRatio, Math.max(0, (j - 0.5) / EQ_N));
+        var fHi = fMin * Math.pow(logRatio, Math.min(1, (j + 0.5) / EQ_N));
+        var bLo = Math.max(1, Math.min(fLen - 1, Math.floor((fLo / nyq) * fLen)));
+        var bHi = Math.max(bLo, Math.min(fLen - 1, Math.ceil((fHi / nyq) * fLen)));
+        // Gentle treble lift so higher voices stand out clearly on the right without pegging the ceiling
+        var tilt = (0.58 + 0.78 * Math.pow(tj, 0.95)) * cw;
+        tbl.push({ bLo: bLo, bHi: bHi, cw: cw, gain: tilt });
+      }
+      drawEqualizer._tbl = tbl;
+      drawEqualizer._sr = sr;
+      drawEqualizer._len = fLen;
+    }
+    var eqTbl = drawEqualizer._tbl;
     for (var i = 0; i < EQ_N; i++) {
+      var band = eqTbl[i];
       var v;
       if (useReal) {
-        var bin = Math.min(freqData.length - 1, Math.floor((i / EQ_N) * (freqData.length * 0.72)) + 1);
-        v = Math.pow(freqData[bin] / 255, 0.85);
+        var peak = 0, avg = 0, cnt = band.bHi - band.bLo + 1;
+        for (var b = band.bLo; b <= band.bHi; b++) {
+          var val = freqData[b];
+          if (val > peak) peak = val;
+          avg += val;
+        }
+        var raw = ((peak * 0.72 + (avg / cnt) * 0.28) / 255);
+        // Steeper contrast (raw^2) + softer ceiling keeps bars dancing cleanly without slamming the top
+        var shaped = raw * raw * band.gain * 0.92;
+        v = shaped / (1 + shaped * 0.35);
       } else {
-        v = (0.25 + 0.75 * Math.abs(Math.sin(state.time * (1.5 + i * 0.13) + i))) * Math.min(1, state.level * 3.2);
+        v = (0.25 + 0.75 * Math.abs(Math.sin(state.time * (1.5 + i * 0.13) + i))) * Math.min(1, state.level * 3.2) * band.cw;
       }
       eqVals[i] += (v - eqVals[i]) * (useReal ? 0.5 : 0.35);
       var h = Math.max(2, eqVals[i] * maxH);
@@ -3025,6 +3390,34 @@
   }
 
   function drawHead(p, cx, cy, r, ring) {
+    var image = p.imgOk && p.img ? p.img : null;
+    var label = image ? '' : initials(p);
+    var c = p.headCache;
+    if (!c || c.r !== r || c.dpr !== DPR || c.image !== image ||
+        c.ring !== !!ring || c.label !== label || c.hue !== p.hue) {
+      if (!c) {
+        var cv = document.createElement('canvas');
+        c = p.headCache = { canvas: cv, context: cv.getContext('2d') };
+      }
+      var pixels = Math.max(1, Math.ceil((r + 3) * 2 * DPR));
+      c.canvas.width = pixels;
+      c.canvas.height = pixels;
+      c.size = pixels / DPR;
+      c.r = r; c.dpr = DPR; c.image = image;
+      c.ring = !!ring; c.label = label; c.hue = p.hue;
+      var mainCtx = ctx;
+      try {
+        ctx = c.context;
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+        drawHeadContents(p, c.size / 2, c.size / 2, r, ring);
+      } finally {
+        ctx = mainCtx;
+      }
+    }
+    ctx.drawImage(c.canvas, cx - c.size / 2, cy - c.size / 2, c.size, c.size);
+  }
+
+  function drawHeadContents(p, cx, cy, r, ring) {
     ctx.save();
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -3253,7 +3646,7 @@
     ctx.font = '600 ' + nameFont + 'px ' + NAME_FONT_FAMILY;
     var label = truncateGraphemes(p.handle ? '@' + p.handle : p.label, 16);
     // Sit cleanly below the gold stage-edge trim line on the dark stage front.
-    var labelY = Math.max(feetY + 14, L.stageTop + 8);
+    var labelY = (L.narrow && state.stage.length > 4) ? (feetY + 4 * s) : Math.max(feetY + 14, L.stageTop + 8);
     var lw = ctx.measureText(label).width + 12;
     ctx.fillStyle = 'rgba(12, 6, 10, 0.65)';
     roundRect(ctx, cx - lw / 2, labelY - 2, lw, nameFont + 5, 6);
@@ -3480,6 +3873,7 @@
     if (elapsed < FRAME_MS - 1.5) return;
     var dt = Math.min(0.1, isFinite(lastFrame) ? elapsed / 1000 : FRAME_MS / 1000);
     lastFrame = now;
+    adaptRenderScale(elapsed);
     update(dt);
     draw();
     if ((hudTick++ % 6) === 0) updateHud();
@@ -3487,25 +3881,64 @@
     if (now - fpsLast >= 1000) { host.dataset.fps = String(Math.round(fpsCount * 1000 / (now - fpsLast))); fpsCount = 0; fpsLast = now; }
   }
 
+  function adaptRenderScale(elapsed) {
+    if (!isFinite(elapsed) || elapsed <= 0 || elapsed > 500 || document.hidden) return;
+    qualityTime += elapsed;
+    qualityFrames++;
+    if (qualityTime < 1500) return;
+    var avg = qualityTime / qualityFrames;
+    var windowTime = qualityTime;
+    qualityTime = 0; qualityFrames = 0;
+    if (avg > 45 && renderScale > 0.7) {
+      renderScale = renderScale > 0.85 ? 0.85 : 0.7;
+      qualityGoodTime = 0;
+      resize();
+    } else if (avg < 37 && renderScale < 1) {
+      qualityGoodTime += windowTime;
+      if (qualityGoodTime >= qualityRecoveryDelay) {
+        renderScale = renderScale < 0.85 ? 0.85 : 1;
+        qualityGoodTime = 0;
+        qualityRecoveryDelay = Math.min(120000, qualityRecoveryDelay * 2);
+        resize();
+      }
+    } else {
+      qualityGoodTime = 0;
+    }
+  }
+
+  function setHudText(id, text) {
+    var el = shadow.getElementById(id);
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+
   function updateHud() {
     var demo = state.demo || state.autoDemo;
     var status, dot;
     if (demo) { status = state.demo ? 'Demo Fallback' : 'Demo (no Space participants found)'; dot = ' dot demo'; }
     else { status = (state.isReplay ? 'Replay from X Space' : 'Live from X Space'); dot = state.speakingCount ? ' dot on' : ' dot'; }
-    shadow.getElementById('topStatus').textContent = status;
-    shadow.getElementById('topDot').className = 'dot' + dot;
-    var sp = state.stage.filter(function (p) { return p.speaking; });
-    shadow.getElementById('topSpeaker').textContent = '🎙 ' + (sp.length ? sp.map(function (p) { return p.handle ? '@' + p.handle : p.label; }).slice(0, 3).join(', ') : '—');
-    shadow.getElementById('counts').textContent = demo
+    setHudText('topStatus', status);
+    var dotEl = shadow.getElementById('topDot');
+    if (dotEl.className !== 'dot' + dot) dotEl.className = 'dot' + dot;
+    var speakers = [];
+    for (var i = 0; i < state.stage.length && speakers.length < 3; i++) {
+      var person = state.stage[i];
+      if (person.speaking) speakers.push(person.handle ? '@' + person.handle : person.label);
+    }
+    setHudText('topSpeaker', '🎙 ' + (speakers.length ? speakers.join(', ') : '—'));
+    setHudText('counts', demo
       ? 'Demo cast · Stage ' + state.stage.length + ' · Crowd ' + state.crowd.length
-      : 'Stage ' + state.detectedStage + ' · Crowd ' + state.detectedCrowd + (state.detectedCrowd > state.crowd.length ? ' (showing ' + state.crowd.length + ')' : '') + ' · Talking ' + state.speakingCount;
+      : 'Stage ' + state.detectedStage + ' · Crowd ' + state.detectedCrowd + (state.detectedCrowd > state.crowd.length ? ' (showing ' + state.crowd.length + ')' : '') + ' · Talking ' + state.speakingCount);
   }
 
   var resizeTimer = null;
   window.addEventListener('resize', function () {
     if (!overlayOpen) return;
+    pollScanAt = -Infinity;
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(resize, 80);
+    resizeTimer = setTimeout(function () {
+      resizeTimer = null;
+      if (overlayOpen) applyWindowLayout();
+    }, 80);
   });
 
   // Debug/testing hook (read-only snapshot).
