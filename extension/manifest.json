@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Xshtick",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "description": "Read-only stick-figure stage overlay for X Spaces. Circular PFP heads, talking waves, and arm waves. Only reads the open X tab.",
   "icons": {
     "48": "icon48.png",
@@ -25,6 +25,16 @@
         "https://twitter.com/*"
       ],
       "js": [
+        "audio-boot.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://x.com/*",
+        "https://twitter.com/*"
+      ],
+      "js": [
         "content.js"
       ],
       "css": [
@@ -36,7 +46,8 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "styles.css"
+        "styles.css",
+        "audio-hook.js"
       ],
       "matches": [
         "https://x.com/*",

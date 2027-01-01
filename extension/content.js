@@ -234,21 +234,68 @@
 
   // Walk up from an avatar image to the participant "tile" (the clickable cell holding avatar + name).
   var scanTileCounts = null;
+  // Profile images that belong to embedded posts (the "Shared by <user>" pinned-post carousel
+  // inside SpaceDockExpanded) are not Space participants.
+  var NON_PARTICIPANT_SEL = '[data-testid^="ScrollSnap"], [data-testid="Tweet-User-Avatar"], [data-testid="tweetText"], [data-testid="tweet"], [data-testid="User-Name"], [role="tablist"], article[data-testid="tweet"], [data-testid="cellInnerDiv"] article';
+  function isEmbeddedPostImage(img, root) {
+    try {
+      var hit = img.closest(NON_PARTICIPANT_SEL);
+      if (hit && (!root || root.contains(hit))) return true;
+      // a post card: ancestor that also holds tweet text or a status link
+      var el = img.parentElement;
+      for (var d = 0; d < 12 && el && el !== root; d++) {
+        if (el.querySelector && el.querySelector('[data-testid="tweetText"], a[href*="/status/"]')) return true;
+        el = el.parentElement;
+      }
+    } catch (e) {}
+    return false;
+  }
+  function isAvatarSized(im) {
+    var r = im.getBoundingClientRect();
+    return r.width >= 24 && r.width <= 220;
+  }
+  function avatarCount(el) {
+    if (scanTileCounts && scanTileCounts.has(el)) return scanTileCounts.get(el);
+    var list = el.querySelectorAll('img[src*="profile_images"], img[src*="default_profile"]');
+    var n = 0;
+    for (var i = 0; i < list.length; i++) if (isAvatarSized(list[i])) n++;
+    if (scanTileCounts) scanTileCounts.set(el, n);
+    return n;
+  }
+  function hasLeafText(el) {
+    if (!el || !el.querySelectorAll) return false;
+    var nodes = el.querySelectorAll('span, div, p');
+    for (var i = 0; i < nodes.length && i < 60; i++) {
+      var n = nodes[i];
+      if (n.children.length === 0 && (n.textContent || '').trim()) return true;
+    }
+    return false;
+  }
   function tileFor(img, root) {
     var el = img, best = img.parentElement || img;
     for (var depth = 0; depth < 7 && el && el !== root; depth++) {
       el = el.parentElement;
       if (!el) break;
-      var imgs;
-      if (scanTileCounts && scanTileCounts.has(el)) imgs = scanTileCounts.get(el);
-      else {
-        imgs = el.querySelectorAll('img[src*="profile_images"], img[src*="default_profile"]').length;
-        if (scanTileCounts) scanTileCounts.set(el, imgs);
-      }
+      var imgs = avatarCount(el);
       if (imgs > 1) break; // reached a container holding several people
       best = el;
       var tr = el.getBoundingClientRect();
       if (tr.width > 340 || tr.height > 260) break;
+    }
+    // If the tile is only the avatar (e.g. a small badge image or overlay made the walk stop early),
+    // grow it to the largest ancestor that still holds just this one avatar and stays tile-sized.
+    if (!hasLeafText(best)) {
+      var up = best, grown = best;
+      for (var u = 0; u < 6 && up && up !== root; u++) {
+        up = up.parentElement;
+        if (!up || up === root) break;
+        if (avatarCount(up) > 1) break;
+        var ur = up.getBoundingClientRect();
+        if (ur.width > 340 || ur.height > 260) break;
+        grown = up;
+        if (hasLeafText(grown)) break;
+      }
+      best = grown;
     }
     return best;
   }
@@ -334,7 +381,17 @@
         hasNonEmojiEl = true;
         break;
       }
-      if (hasNonEmojiEl) continue;
+      if (hasNonEmojiEl) {
+        // Container whose text sits directly beside an icon (e.g. <div><svg/>Host</div>):
+        // collect its own direct text nodes so role labels and names are not lost.
+        var direct = '';
+        for (var k = 0; k < n.childNodes.length; k++) {
+          if (n.childNodes[k].nodeType === 3) direct += n.childNodes[k].nodeValue;
+        }
+        direct = cleanSurrogates(direct.replace(/\s+/g, ' ').trim());
+        if (direct && direct.length < 80 && !seen.has(direct)) { seen.add(direct); bits.push(direct); }
+        continue;
+      }
       var t = inlineTextWithEmojis(n);
       if (t && !seen.has(t)) { seen.add(t); bits.push(t); }
     }
@@ -355,31 +412,73 @@
   }
 
   // Look upward/backward for a section heading such as "Speakers" or "Listeners".
+  // X's host/co-host "Guests" management list uses singular "Host" and plural
+  // "Co-hosts" / "Speakers" / "Listeners" headings (h3), and the Co-hosts and
+  // Speakers headings carry a subtitle ("1 co-host · 1 open spot"), so the
+  // heading container's combined text can be long. Read heading elements too.
+  var HEADING_SEL = 'h1, h2, h3, h4, h5, h6, [role="heading"]';
+  function headingRole(t) {
+    t = (t || '').trim();
+    if (!t || t.length > 60) return '';
+    if (/^requests?(\s+to\s+speak)?\b/i.test(t)) return 'requests';
+    if (/^listeners?\b/i.test(t)) return 'listeners';
+    if (/^co-?hosts?\b/i.test(t)) return 'cohost';
+    if (/^hosts?\b/i.test(t)) return 'host';
+    if (/^speakers?\b/i.test(t)) return 'speaker';
+    return '';
+  }
+  function headingRoleOf(el) {
+    if (!el || el.nodeType !== 1) return '';
+    var hs = el.matches && el.matches(HEADING_SEL) ? [el] : [];
+    if (el.querySelectorAll) hs = hs.concat(Array.prototype.slice.call(el.querySelectorAll(HEADING_SEL), 0, 4));
+    for (var i = 0; i < hs.length; i++) {
+      var hr = headingRole(hs[i].textContent);
+      if (hr) return hr;
+    }
+    var t = (el.textContent || '').trim();
+    if (t.length < 40) return headingRole(t);
+    return '';
+  }
   function sectionFor(tile, root) {
     var el = tile;
-    for (var depth = 0; depth < 6 && el && el !== root; depth++) {
+    for (var depth = 0; depth < 8 && el && el !== root; depth++) {
       var sib = el.previousElementSibling;
       var hops = 0;
       while (sib && hops < 3) {
-        var t = (sib.textContent || '').trim();
-        if (t.length < 40) {
-          if (/^listeners\b/i.test(t)) return 'listeners';
-          if (/^(speakers|hosts|co-?hosts)\b/i.test(t)) return 'speakers';
-        }
+        var hr = headingRoleOf(sib);
+        if (hr) return hr;
         sib = sib.previousElementSibling; hops++;
       }
       var tid = el.getAttribute('data-testid') || '';
       if (/listener/i.test(tid)) return 'listeners';
-      if (/speaker|host/i.test(tid)) return 'speakers';
+      if (/speaker|host/i.test(tid)) return 'speaker';
       el = el.parentElement;
     }
     return '';
+  }
+  // Role headings rendered inside the tile itself (e.g. when the tile grew to the whole section).
+  function headingRoleInside(tile, img) {
+    if (!tile || !tile.querySelectorAll) return '';
+    var hs = tile.querySelectorAll(HEADING_SEL);
+    for (var i = 0; i < hs.length; i++) {
+      if (img && hs[i].contains(img)) continue;
+      var hr = headingRole(hs[i].textContent);
+      if (hr) return hr;
+    }
+    return '';
+  }
+
+  // Section headings/subtitles and buttons from X's host manage list are not names.
+  function isSectionCaption(t) {
+    t = (t || '').trim();
+    return /^(hosts?|co-?hosts?|speakers?|listeners?|requests?( to speak)?)\b/i.test(t) ||
+      /\b\d+\s+open\s+spots?\b/i.test(t) || /^invite\b/i.test(t) || /^manage$/i.test(t);
   }
 
   function nameFor(tile, img, textBits) {
     var alt = cleanSurrogates((img.getAttribute('alt') || '').trim());
     var all = textBits || ownTextBits(tile);
-    var bits = all.filter(function (t) { return !ROLE_RE.test(t) && !/^@/.test(t) && t.length < 60; });
+    var bits = all.filter(function (t) { return !ROLE_RE.test(t) && !/^@/.test(t) && t.length < 60 && !isSectionCaption(t); });
     var handle = '';
     for (var i = 0; i < all.length; i++) { var m = /^@([A-Za-z0-9_]{1,15})$/.exec(all[i]); if (m) { handle = m[1]; break; } }
     if (!handle) {
@@ -395,7 +494,19 @@
         if (lm && !/^(i|home|explore|notifications|messages|search|settings|compose|hashtag)$/i.test(lm[1])) handle = lm[1];
       }
     }
-    var name = bits[0] || (alt && !/^avatar$/i.test(alt) ? alt : '') || handle || 'Guest';
+    // X's avatar alt text is "@screenName" when no alt is given; use it as the handle.
+    if (!handle) {
+      var am = /^@([A-Za-z0-9_]{1,15})$/.exec(alt);
+      if (am) handle = am[1];
+    }
+    if (!handle) {
+      var anc = img.closest ? img.closest('a[href^="/"]') : null;
+      if (anc && tile && (tile.contains(anc) || anc.contains(tile) || anc === tile)) {
+        var alm = /^\/([A-Za-z0-9_]{1,15})(?:[/?#]|$)/.exec(anc.getAttribute('href') || '');
+        if (alm && !/^(i|home|explore|notifications|messages|search|settings|compose|hashtag)$/i.test(alm[1])) handle = alm[1];
+      }
+    }
+    var name = bits[0] || (alt && !/^avatar$/i.test(alt) && !/^@[A-Za-z0-9_]{1,15}$/.test(alt) ? alt : '') || handle || 'Guest';
     var bio = '';
     for (var b = 0; b < all.length; b++) {
       var s = all[b];
@@ -464,9 +575,201 @@
   }
 
   // Returns { speaking, reasons[], signature } for one participant tile.
+
+  // Purple used by X's speaking bars (#7856ff = rgb(120,86,255)); tolerate theme shifts.
+  function isSpeakingPurple(c) {
+    if (!c || c.a < 0.25) return false;
+    return c.b > 170 && c.b - c.g > 70 && c.r - c.g > 12 && c.r < 200 && !(c.g > c.r);
+  }
+  function colorOf(str) { try { return parseRGB(str); } catch (e) { return null; } }
+  // Returns a reason string when the tile's role row shows the speaking bars, else ''.
+  function roleRowSpeaking(tile, img, styleOf) {
+    if (!tile || !tile.querySelectorAll) return '';
+    var ir = img.getBoundingClientRect();
+    var below = ir.bottom - 2; // role row sits under the avatar and the name line
+    var bars = 0, dots = 0;
+    var els = tile.querySelectorAll('span, div, i, svg, rect, path');
+    for (var i = 0; i < els.length && i < 200; i++) {
+      var e = els[i];
+      var r = e.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (r.top < below) continue; // skip avatar area and verified badge beside the name
+      var tag = e.tagName.toLowerCase();
+      var cs = styleOf(e);
+      if (tag === 'svg') {
+        var col = colorOf(cs.color) || colorOf(cs.fill);
+        if (!isSpeakingPurple(col)) continue;
+        if (r.width > 40 || r.height > 40) continue;
+        // purple svg in the role row: audio-bars icon
+        var shapes = e.querySelectorAll('rect, line, path');
+        if (shapes.length >= 1) return 'role-svg-bars';
+        continue;
+      }
+      if (tag === 'rect' || tag === 'path') continue; // handled via their svg
+      if (e.children.length) continue;
+      var bg = colorOf(cs.backgroundColor);
+      var fg = colorOf(cs.color);
+      if (!isSpeakingPurple(bg) && !isSpeakingPurple(fg)) continue;
+      if (r.width > 8) continue;
+      if (r.height >= r.width * 1.6 && r.height <= 30) bars++;
+      else if (Math.abs(r.width - r.height) <= 2 && r.width <= 8) dots++;
+    }
+    if (bars >= 2) return 'role-bars';
+    if (dots >= 3) return 'role-dots';
+    return '';
+  }
+
+
+  // Live X dock (Dec 31): a canvas replaces the red mic-slash when the participant is unmuted.
+  function tileCanvasSpeaking(tile, img, styleOf) {
+    if (!tile || !tile.querySelectorAll) return null;
+    var canvases = tile.querySelectorAll('canvas');
+    if (!canvases.length) return null;
+    var ir = img.getBoundingClientRect();
+    var found = null;
+    for (var i = 0; i < canvases.length; i++) {
+      var c = canvases[i];
+      var r = c.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || r.bottom <= ir.top) continue;
+      if (c.closest && c.closest('#xshtick-host')) continue;
+      var cs = styleOf(c);
+      if (cs.visibility === 'hidden' || cs.visibility === 'collapse' || parseFloat(cs.opacity) === 0) continue;
+      found = c;
+      break;
+    }
+    if (!found) return null;
+    function red(c) { return !!c && c.a >= 0.25 && c.r >= 100 && c.r - c.g >= 60 && c.r - c.b >= 35; }
+    var svgs = tile.querySelectorAll('svg');
+    for (var j = 0; j < svgs.length; j++) {
+      var sv = svgs[j];
+      var sr = sv.getBoundingClientRect();
+      if (sr.width <= 0 || sr.height <= 0 || sr.top < ir.bottom - 2) continue;
+      var sc = styleOf(sv);
+      if (sc.visibility === 'hidden' || parseFloat(sc.opacity) === 0) continue;
+      if (red(colorOf(sc.color)) || red(colorOf(sc.fill))) return null;
+    }
+    return found;
+  }
+
+  // Sample only stage canvases, on the existing polling cycle. Draw into our own small canvas
+  // so X's canvas context is never created or changed.
+  var canvasSamples = new Map();
+  var canvasScratch = null, canvasScratchCtx = null;
+  function sampleStageCanvases(stage) {
+    var now = performance.now();
+    var next = new Map();
+    for (var i = 0; i < stage.length && i < 13; i++) {
+      var d = stage[i];
+      var c = d.speakCanvas;
+      if (!c) continue;
+      var rec = canvasSamples.get(c);
+      if (!rec) rec = { at: -Infinity, hash: null, changedAt: -Infinity, status: 'static' };
+      next.set(c, rec);
+      if (now - rec.at >= 200) {
+        if (now - rec.at > 1500) { rec.hash = null; rec.changedAt = -Infinity; }
+        rec.at = now;
+        try {
+          if (!c.width || !c.height) throw new Error('empty canvas');
+          if (!canvasScratch) {
+            canvasScratch = document.createElement('canvas');
+            canvasScratch.width = 16; canvasScratch.height = 16;
+            canvasScratchCtx = canvasScratch.getContext('2d', { willReadFrequently: true });
+          }
+          if (!canvasScratchCtx) throw new Error('no context');
+          canvasScratchCtx.clearRect(0, 0, 16, 16);
+          canvasScratchCtx.drawImage(c, 0, 0, 16, 16);
+          var data = canvasScratchCtx.getImageData(0, 0, 16, 16).data;
+          var hash = 2166136261, content = false;
+          for (var k = 0; k < data.length; k += 4) {
+            if (data[k + 3] !== 0) content = true;
+            for (var q = 0; q < 4; q++) { hash ^= data[k + q]; hash = Math.imul(hash, 16777619) >>> 0; }
+          }
+          if (!content) {
+            rec.status = 'unreadable';
+            rec.hash = null;
+            rec.changedAt = -Infinity;
+          } else {
+            if (rec.hash !== null && rec.hash !== hash) rec.changedAt = now;
+            rec.hash = hash;
+            rec.status = 'static';
+          }
+        } catch (e) {
+          rec.status = 'unreadable';
+          rec.hash = null;
+          rec.changedAt = -Infinity;
+          // Reset the scratch bitmap so a tainted canvas cannot affect other tiles.
+          try { if (canvasScratch) canvasScratch.width = 16; } catch (e2) {}
+        }
+      }
+      // Bridge short breaths so the microphone and speaking clock stay active through a sentence.
+      var changing = rec.status !== 'unreadable' && now - rec.changedAt <= 1300;
+      var idx = d.reasons.indexOf('tile-canvas');
+      if (idx >= 0) d.reasons.splice(idx, 1);
+      var canvasLit = changing || rec.status === 'unreadable';
+      if (canvasLit) d.reasons.push('tile-canvas');
+      d.speaking = canvasLit || !!d.otherSpeaking;
+    }
+    canvasSamples = next;
+  }
+
+  function canvasAnimFor(tile) {
+    var cs = tile.querySelectorAll('canvas');
+    if (!cs.length) return 'none';
+    for (var i = 0; i < cs.length; i++) {
+      var rec = canvasSamples.get(cs[i]);
+      if (rec) {
+        if (rec.status === 'unreadable') return 'unreadable';
+        return performance.now() - rec.changedAt <= 600 ? 'changing' : 'static';
+      }
+    }
+    return 'static';
+  }
+
+  // Short, anonymous fingerprint of a tile's speaking candidates, for diagnostics.
+  function speakFingerprint(tile, img) {
+    try {
+      if (!tile || !img) return '';
+      function h(str) { var x = 5381; for (var i = 0; i < str.length; i++) x = ((x << 5) + x + str.charCodeAt(i)) >>> 0; return x.toString(16).slice(0, 6); }
+      function col(c) { var m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(c || ''); return m ? [m[1], m[2], m[3]].map(function (v) { return (+v).toString(16).padStart(2, '0'); }).join('') : '-'; }
+      var ir = img.getBoundingClientRect();
+      var chain = [], el = img, cls = 0, anims = [], shadow = false, depth = 0;
+      while (el && el !== tile && depth < 8) {
+        cls += el.classList ? el.classList.length : 0;
+        var cs = getComputedStyle(el);
+        if (cs.animationName && cs.animationName !== 'none') anims.push(cs.animationName.split(',')[0].trim());
+        if (cs.boxShadow && cs.boxShadow !== 'none') shadow = true;
+        el = el.parentElement; depth++;
+      }
+      try {
+        if (tile.getAnimations) tile.getAnimations({ subtree: true }).forEach(function (a) { var n = a.animationName || a.transitionProperty || 'anim'; if (anims.indexOf(n) < 0) anims.push(n); });
+      } catch (e) {}
+      var role = [];
+      var svgs = tile.querySelectorAll('svg');
+      for (var i = 0; i < svgs.length; i++) {
+        var sr = svgs[i].getBoundingClientRect();
+        if (sr.top < ir.bottom - 2) continue;
+        var d = Array.prototype.map.call(svgs[i].querySelectorAll('path, rect, line, circle'), function (q) { return (q.getAttribute('d') || '') + (q.getAttribute('width') || '') + (q.getAttribute('height') || ''); }).join('|');
+        var scs = getComputedStyle(svgs[i]);
+        role.push('svg#' + h(d) + '/' + col(scs.color) + '/' + Math.round(sr.width) + 'x' + Math.round(sr.height) + (svgs[i].querySelector('animate, animateTransform') ? '/anim' : ''));
+      }
+      var bars = [];
+      var leaves = tile.querySelectorAll('span, div');
+      for (var j = 0; j < leaves.length; j++) {
+        var n = leaves[j];
+        if (n.children.length) continue;
+        var nr = n.getBoundingClientRect();
+        if (nr.top < ir.bottom - 2 || nr.width <= 0 || nr.width > 8) continue;
+        var ncs = getComputedStyle(n);
+        bars.push(Math.round(nr.width) + 'x' + Math.round(nr.height) + '/' + col(ncs.backgroundColor) + (ncs.animationName && ncs.animationName !== 'none' ? '/' + ncs.animationName : ''));
+      }
+      return 'cls=' + cls + ' anim=[' + anims.slice(0, 4).join(',') + '] shadow=' + (shadow ? 'Y' : 'n') +
+        ' roleIcon=[' + role.join(';') + '] bars=[' + bars.slice(0, 4).join(';') + '] canvas=' + (tile.querySelector('canvas') ? 'Y' : 'n') + ' canvasAnim=' + canvasAnimFor(tile);
+    } catch (e) { return 'fp-error'; }
+  }
+
   function detectSpeaking(tile, img) {
     var reasons = [];
-    var nodes = [tile].concat(Array.prototype.slice.call(tile.querySelectorAll('*'), 0, 60));
+    var nodes = [tile].concat(Array.prototype.slice.call(tile.querySelectorAll('*'), 0, 160));
     var sigParts = [];
     var ringFound = false, svgWave = false, textFlag = false, eqBars = 0;
 
@@ -542,12 +845,38 @@
         sigParts.push(cs.boxShadow, cs.outlineColor, cs.outlineWidth, cs.borderTopColor, cs.borderTopWidth, cs.transform, cs.opacity);
       }
     }
+    // New X Space tiles: speaking is shown by
+    //  - expanded grid: 3 small purple bars (span.animate-pulse, bg-current) beside the role label;
+    //  - dock tiles: purple rings (.spaces-voice-rings) behind the avatar, animated only while
+    //    the wrapper has data-pulsing (rings stay in the DOM, transparent, when not speaking).
+    var pulseBars = 0, voiceRing = false;
+    for (var q = 0; q < nodes.length; q++) {
+      var e = nodes[q];
+      if (!e.classList) continue;
+      if (e.classList.contains('spaces-voice-rings')) {
+        var rcs = styleOf(e);
+        if (e.hasAttribute('data-pulsing') && parseFloat(rcs.opacity) > 0.05) voiceRing = true;
+        continue;
+      }
+      if (e.classList.contains('animate-pulse') && e.children.length === 0) {
+        var pr = e.getBoundingClientRect();
+        if (pr.width >= 1 && pr.width <= 8 && pr.height >= 2 && pr.height <= 26) pulseBars++;
+      }
+    }
+    var newWave = pulseBars >= 2 || voiceRing;
     var barWave = eqBars >= 2;
+    if (newWave) reasons.push(voiceRing ? 'voice-rings' : 'pulse-bars');
     if (textFlag) reasons.push('text');
     if (svgWave) reasons.push('svg-wave');
     if (barWave) reasons.push('eq-bars');
     if (ringFound) reasons.push('ring');
-    return { speaking: textFlag || svgWave || barWave || ringFound, reasons: reasons, signature: sigParts.join('|') };
+    // Role-row icon (live X dock, Dec 31): idle/muted speakers show the red mic-slash svg, but while
+    // someone talks X swaps in purple (#7856ff) audio bars (three thin bars, or three dots at the low
+    // point of the pulse). Detect those by colour + shape, independent of class names or animation.
+    var canvasWave = tileCanvasSpeaking(tile, img, styleOf);
+    var roleWave = roleRowSpeaking(tile, img, styleOf);
+    if (roleWave) reasons.push(roleWave);
+    return { speaking: textFlag || svgWave || barWave || ringFound || newWave || !!roleWave, canvas: canvasWave, reasons: reasons, signature: sigParts.join('|') };
   }
 
   // True when the viewer is listening anonymously (X then hides or disables its own React button).
@@ -570,7 +899,7 @@
         if (/^Leave$/i.test(txt) || /^Leave\b/i.test(label)) hasLeave = true;
         if (/react|request/i.test(label) || /^Request$/i.test(txt)) hasReactOrRequest = true;
       }
-      if (hasLeave && !hasReactOrRequest) return true;
+      // (Leave without a React/Request button is not reliable: hosts and some layouts lack it too.)
     } catch (e) {}
     return false;
   }
@@ -594,27 +923,37 @@
       var img = imgs[i];
       if (!visible(img)) continue;
       var r = img.getBoundingClientRect();
-      if (r.width < 16 || r.width > 220) continue; // skip tiny icons and big banners
+      if (r.width < 24 || r.width > 220) continue; // skip tiny icons (e.g. 16px affiliation badges) and big banners
       if (img.closest('#xshtick-host')) continue;
+      if (isEmbeddedPostImage(img, root)) continue;
       var tile = tileFor(img, root);
       var src = img.currentSrc || img.src || '';
       var textBits = ownTextBits(tile);
       var nm = nameFor(tile, img, textBits);
       var key = pfpKey(src) || ('name:' + nm.name);
+      // Everyone with X's default egg avatar shares one image URL; key them by identity instead.
+      if (/default_profile/.test(src)) key = 'default:' + (nm.handle ? 'h:' + nm.handle.toLowerCase() : 'n:' + nm.name);
       if (byKey.has(key)) continue;
 
       var bits = textBits;
       var role = roleFromText(bits);
+      var roleRule = role ? 'label' : '';
       var ariaAll = ((tile.getAttribute('aria-label') || '') + ' ' + (img.getAttribute('aria-label') || '')).toLowerCase();
       if (!role) {
         if (/\bco-?host\b/.test(ariaAll)) role = 'cohost';
         else if (/\bhost\b/.test(ariaAll)) role = 'host';
         else if (/\bspeaker\b/.test(ariaAll)) role = 'speaker';
         else if (/\blistener\b/.test(ariaAll)) role = 'listener';
+        if (role) roleRule = 'label';
       }
-      var section = sectionFor(tile, root);
+      // A heading inside the tile (tile grew to its whole section) beats a heading found before the tile.
+      var section = headingRoleInside(tile, img) || sectionFor(tile, root);
       if (!role && section === 'listeners') role = 'listener';
-      if (!role && section === 'speakers') role = 'speaker';
+      if (!role && section === 'requests') role = 'listener';
+      if (!role && (section === 'speaker' || section === 'speakers')) role = 'speaker';
+      if (!role && section === 'host') role = 'host';
+      if (!role && section === 'cohost') role = 'cohost';
+      if (role && !roleRule) roleRule = 'heading';
       if (role) result.rolesSeen = true;
 
       var sp = detectSpeaking(tile, img);
@@ -633,8 +972,11 @@
         bio: nm.bio || '',
         src: /default_profile/.test(src) ? '' : upgradePfp(src),
         role: role || '',
+        roleRule: roleRule || 'none',
         section: section,
         speaking: sp.speaking,
+        otherSpeaking: sp.speaking,
+        speakCanvas: sp.canvas,
         pulsing: pulsing,
         reasons: sp.reasons.concat(pulsing ? ['pulse'] : []),
         tile: tile,
@@ -643,8 +985,81 @@
       });
     }
     result.people = Array.from(byKey.values());
+    inferStageFromLayout(result);
+    if (canvasSamples.size || result.people.some(function (p) { return !!p.speakCanvas; })) {
+      sampleStageCanvases(splitRoles(result).stage);
+    }
     if (prevSig.size > 400) prevSig.clear();
     return result;
+  }
+
+
+  // Layout-based stage inference (role-agnostic fallback).
+  // Some X layouts do not print a role under every stage participant: the dock grid labels only
+  // Host and Co-host, and the host "Guests" list labels nobody (roles are section headings).
+  // If stage people carry no role, they used to fall into the audience. Use structure instead:
+  //  - participants placed before the "Listeners" heading / "N listening" divider are on stage;
+  //  - participants in the same grid/list container as a known Host or Co-host are on stage.
+  function isBefore(a, b) {
+    return !!(a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
+  }
+  function listenerBoundary(root, people) {
+    var best = null;
+    var nodes = root.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"], button, [role="button"], span, div');
+    for (var i = 0; i < nodes.length && i < 4000; i++) {
+      var n = nodes[i];
+      if (n.closest('#xshtick-host')) continue;
+      var t = (n.textContent || '').trim();
+      if (!t || t.length > 48) continue;
+      var isHeading = /^listeners\b/i.test(t);
+      var isCount = /\b\d[\d.,]*\s*[KMB]?\s+(listening|tuned in)\b/i.test(t);
+      if (!isHeading && !isCount) continue;
+      // A "N listening" count at the very top of the panel (before every participant) is a header, not a divider.
+      var anyBefore = false;
+      for (var p = 0; p < people.length; p++) {
+        if (people[p].img && isBefore(people[p].img, n)) { anyBefore = true; break; }
+      }
+      if (!anyBefore) continue;
+      if (!best || isBefore(n, best)) best = n;
+    }
+    return best;
+  }
+  function inferStageFromLayout(result) {
+    var ppl = result.people;
+    if (!ppl.length || !result.root) return;
+    var root = result.root;
+    var stageKnown = ppl.filter(function (p) { return p.role === 'host' || p.role === 'cohost' || p.role === 'speaker'; });
+    var unlabeled = ppl.filter(function (p) { return !p.role; });
+    if (!unlabeled.length) return;
+    var boundary = listenerBoundary(root, ppl);
+    // Containers that hold a known stage person and no listener-labelled person.
+    var stageContainers = [];
+    stageKnown.forEach(function (sp) {
+      var el = sp.tile;
+      for (var d = 0; d < 4 && el && el !== root; d++) {
+        el = el.parentElement;
+        if (!el || el === root) break;
+        var members = ppl.filter(function (p) { return p.tile && el.contains(p.img || p.tile); });
+        if (members.length < 2) continue;
+        if (members.some(function (p) { return p.role === 'listener'; })) break;
+        if (boundary && el.contains(boundary)) break;
+        stageContainers.push(el);
+        break;
+      }
+    });
+    var promoted = 0;
+    unlabeled.forEach(function (p) {
+      if (p.section === 'requests' || p.section === 'listeners') return;
+      var node = p.img || p.tile;
+      var onStage = false;
+      for (var c = 0; c < stageContainers.length; c++) {
+        if (node && stageContainers[c].contains(node)) { onStage = true; break; }
+      }
+      if (!onStage && boundary && node && isBefore(node, boundary)) onStage = true;
+      if (onStage) { p.role = 'speaker'; p.inferred = true; p.roleRule = 'position'; promoted++; }
+    });
+    if (promoted) result.rolesSeen = true;
+    result.stageInferred = promoted;
   }
 
   // ---- live X Spaces reaction detection (read-only) -----------------------
@@ -811,6 +1226,7 @@
       out.push('space root: ' + describeEl(scan.root) + ' (' + Math.round(rr.width) + 'x' + Math.round(rr.height) + ' @ ' + Math.round(rr.left) + ',' + Math.round(rr.top) + ', inLayers=' + inL + ')');
     } else { out.push('space root: none found'); }
     out.push('participants: ' + scan.people.length + ' · role labels seen: ' + scan.rolesSeen + ' · media=' + document.querySelectorAll('audio,video').length + ' · realEQ=' + realAudioSeen);
+    out.push('eq: ' + getEqDiagnostic());
     if (!scan.root) {
       var tids = [], seenTid = {};
       document.querySelectorAll('[data-testid]').forEach(function (el) {
@@ -1404,6 +1820,7 @@
     buildHost();
     if (overlayOpen) return;
     overlayOpen = true;
+    notifyAudioHook(true);
     ensureSfxCtx();
     elevateXLayers();
     ui.overlay.classList.add('open');
@@ -1441,6 +1858,7 @@
       p.speaking = false; p.detected = false; releasePersonImage(p);
     });
     people.clear();
+    resetRosterMemory();
     state.stage.length = 0;
     state.crowd.length = 0;
     prevSig.clear();
@@ -1453,6 +1871,7 @@
     ['hcBadges', 'hcName', 'hcHandle', 'hcBio'].forEach(function (id) {
       if (ui[id]) ui[id].textContent = '';
     });
+    notifyAudioHook(false);
     releaseAudioTap();
     attachReactionObserver(null);
     clearPollScanCache();
@@ -1562,10 +1981,13 @@
       var d = stage[i];
       if (!d.tile || !d.img || !d.tile.isConnected || !d.img.isConnected) {
         d.speaking = false;
+        d.speakCanvas = null;
         d.pulsing = false;
         continue;
       }
       var sp = detectSpeaking(d.tile, d.img);
+      d.speakCanvas = sp.canvas;
+      d.otherSpeaking = sp.speaking;
       var ps = prevSig.get(d.key);
       if (!ps) { ps = { sig: sp.signature, changes: [] }; prevSig.set(d.key, ps); }
       if (ps.sig !== sp.signature) { ps.changes.push(now); ps.sig = sp.signature; }
@@ -1574,6 +1996,194 @@
       d.pulsing = ps.changes.length >= 3;
       d.reasons = sp.reasons.concat(d.pulsing ? ['pulse'] : []);
     }
+    if (canvasSamples.size || stage.some(function (p) { return !!p.speakCanvas; })) sampleStageCanvases(stage);
+  }
+
+
+  // ---- stable roster: grace period, current user, empty-stage watch ----------
+  var GRACE_MS = 3000;          // keep someone drawn this long after they vanish from a scan (panel re-render / virtualization flicker)
+  var rosterMem = new Map();    // key -> { d, group: 'stage'|'crowd', at }
+  var rosterSpace = '';
+  var selfInfo = { handle: '', pfp: '', at: 0 };
+  var selfSeen = null;          // { d, group, at } last time the current user was parsed in this Space
+  var stageWatch = { since: 0, tries: 0, last: 0 };
+
+  function resetRosterMemory() {
+    rosterMem.clear();
+    selfSeen = null;
+    rosterSpace = '';
+    stageWatch.since = 0; stageWatch.tries = 0;
+  }
+
+  // The logged-in user, read from X's own account switcher / profile link (read-only).
+  function currentUser() {
+    var now = performance.now();
+    if (selfInfo.at && now - selfInfo.at < 5000) return selfInfo;
+    selfInfo.at = now;
+    var handle = '', pfp = '';
+    var btn = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+    if (btn) {
+      var m = /@([A-Za-z0-9_]{1,15})/.exec(btn.textContent || '');
+      if (m) handle = m[1];
+      var im = btn.querySelector('img[src*="profile_images"], img[src*="default_profile"]');
+      if (im) pfp = pfpKey(im.currentSrc || im.src || '');
+    }
+    if (!handle) {
+      var link = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
+      var lm = link && /^\/([A-Za-z0-9_]{1,15})$/.exec(link.getAttribute('href') || '');
+      if (lm) handle = lm[1];
+    }
+    selfInfo.handle = handle ? handle.toLowerCase() : '';
+    selfInfo.pfp = pfp && !/default_profile/.test(pfp) ? pfp : '';
+    return selfInfo;
+  }
+  function isSelf(d) {
+    var me = currentUser();
+    if (!me.handle && !me.pfp) return false;
+    if (me.handle && d.handle && d.handle.toLowerCase() === me.handle) return true;
+    if (me.pfp && d.src && pfpKey(d.src) === me.pfp) return true;
+    return false;
+  }
+
+  // Keep people who briefly drop out of a scan, and keep the current user while the Space panel is up.
+  function stabilizeRoster(stageData, crowdAll, scan) {
+    var now = performance.now();
+    var space = location.pathname;
+    if (space !== rosterSpace) { resetRosterMemory(); rosterSpace = space; }
+    var present = new Set();
+    stageData.forEach(function (d) { present.add(d.key); rosterMem.set(d.key, { d: d, group: 'stage', at: now }); if (isSelf(d)) selfSeen = { d: d, group: 'stage', at: now }; });
+    crowdAll.forEach(function (d) { present.add(d.key); rosterMem.set(d.key, { d: d, group: 'crowd', at: now }); if (isSelf(d)) selfSeen = { d: d, group: 'crowd', at: now }; });
+    var keptStage = [], keptCrowd = [];
+    rosterMem.forEach(function (m, k) {
+      if (present.has(k)) return;
+      // Anonymous listeners are not listed in the grid, so never pin the current user there.
+      var isMe = selfSeen && selfSeen.d.key === k && !(scan && scan.anonymous);
+      if (now - m.at <= GRACE_MS || isMe) {
+        (m.group === 'stage' ? keptStage : keptCrowd).push(m.d);
+        present.add(k);
+      } else if (now - m.at > 60000) {
+        rosterMem.delete(k);
+      }
+    });
+    // Current user seen earlier in this Space but not kept above (e.g. their key changed): restore them.
+    if (selfSeen && !present.has(selfSeen.d.key) && !(scan && scan.anonymous)) {
+      var already = stageData.concat(crowdAll).some(isSelf);
+      if (!already) (selfSeen.group === 'stage' ? keptStage : keptCrowd).push(selfSeen.d);
+    }
+    var stage = stageData.concat(keptStage);
+    var crowd = crowdAll.concat(keptCrowd);
+    // Make sure the current user is not cut off by the audience cap or the narrow (30) visible limit.
+    var limit = Math.min(MAX_CROWD, 30);
+    var selfIdx = -1;
+    for (var i = 0; i < crowd.length; i++) if (isSelf(crowd[i])) { selfIdx = i; break; }
+    if (selfIdx >= limit) {
+      var me = crowd.splice(selfIdx, 1)[0];
+      crowd.splice(Math.max(0, limit - 1), 0, me);
+    }
+    return { stage: stage, crowd: crowd };
+  }
+
+  // If the Space panel shows people but nobody is on stage, keep rescanning (with backoff) instead of
+  // staying stuck on an empty stage, e.g. when the panel renders late on a slow first load.
+  function updateStageWatch(scan, stageCount) {
+    var now = performance.now();
+    var stuck = scan && scan.found && scan.people.length > 0 && stageCount === 0;
+    if (!stuck) { stageWatch.since = 0; stageWatch.tries = 0; return; }
+    if (!stageWatch.since) stageWatch.since = now;
+    var wait = Math.min(4000, 250 * Math.pow(2, Math.min(stageWatch.tries, 4)));
+    if (now - stageWatch.last >= wait) {
+      stageWatch.last = now;
+      stageWatch.tries++;
+      pollScanAt = -Infinity;
+    }
+  }
+
+  // Sanitized outline of X's Space panel for debugging host/co-host layouts.
+  // Only structure: tags, roles, data-testids, heading tags, image counts and sizes. No names, handles or text.
+  function panelDiag() {
+    var scan;
+    try { scan = scanSpace(); } catch (e) { return 'scan failed'; }
+    var root = scan.root || findSpaceRoot();
+    if (!root) return 'No Space panel found.';
+    var split = splitRoles(scan);
+    var lines = [];
+    var rr = root.getBoundingClientRect();
+    var ver = '?';
+    try { ver = chrome.runtime.getManifest().version; } catch (e) {}
+    function tag(el) {
+      var t = el.tagName.toLowerCase();
+      if (el.getAttribute('role')) t += '[role=' + el.getAttribute('role') + ']';
+      if (el.getAttribute('data-testid')) t += '[testid=' + el.getAttribute('data-testid') + ']';
+      return t;
+    }
+    function size(el) { var r = el.getBoundingClientRect(); return Math.round(r.width) + 'x' + Math.round(r.height); }
+    lines.push('Xshtick panel diag v' + ver + ' root=' + tag(root) + ' ' + size(root) + ' viewport=' + window.innerWidth + 'x' + window.innerHeight);
+    lines.push('people=' + scan.people.length + ' rolesSeen=' + scan.rolesSeen + ' stage=' + split.stage.length + ' crowd=' + split.crowdTotal +
+      ' inferred=' + (scan.stageInferred || 0) + ' anonymous=' + !!scan.anonymous);
+    var counts = {};
+    scan.people.forEach(function (p) { var k = (p.role || 'none') + (p.section ? '/' + p.section : '') + (p.inferred ? '(inferred)' : ''); counts[k] = (counts[k] || 0) + 1; });
+    lines.push('roles: ' + Object.keys(counts).map(function (k) { return k + '=' + counts[k]; }).join(', '));
+    var embedded = 0;
+    var allImgs = root.querySelectorAll('img[src*="profile_images"], img[src*="default_profile"]');
+    for (var ei = 0; ei < allImgs.length; ei++) if (isEmbeddedPostImage(allImgs[ei], root)) embedded++;
+    lines.push('profile images=' + allImgs.length + ' in embedded posts (ignored)=' + embedded);
+    var SAFE = /^(host|co-?hosts?|speakers?|listeners?|requests?( to speak)?|requested|muted|leave|end|request|listening)$/i;
+    function safeText(el) {
+      var out = [];
+      var nodes = el.querySelectorAll('span, div, p');
+      for (var i = 0; i < nodes.length && out.length < 4; i++) {
+        var n = nodes[i];
+        var direct = '';
+        for (var k = 0; k < n.childNodes.length; k++) if (n.childNodes[k].nodeType === 3) direct += n.childNodes[k].nodeValue;
+        direct = direct.trim();
+        if (direct && SAFE.test(direct)) out.push(direct);
+      }
+      return out;
+    }
+    lines.push('-- participant tiles (first 16) --');
+    scan.people.slice(0, 16).forEach(function (p, idx) {
+      var img = p.img;
+      var chain = [], el = img;
+      for (var d = 0; d < 4 && el && el !== p.tile; d++) { el = el.parentElement; if (el) chain.push(tag(el) + ' ' + size(el)); }
+      var alt = (img.getAttribute('alt') || '');
+      var altKind = !alt ? 'none' : /^avatar$/i.test(alt) ? 'Avatar' : /^@/.test(alt) ? '@handle' : 'other(' + alt.length + ')';
+      var bits = ownTextBits(p.tile);
+      var speakingBits = [];
+      if (p.tile.querySelector('.spaces-voice-rings')) speakingBits.push('rings' + (p.tile.querySelector('.spaces-voice-rings[data-pulsing]') ? '+pulsing' : ''));
+      if (p.tile.querySelector('.animate-pulse')) speakingBits.push('pulse');
+      if (p.tile.querySelector('svg')) speakingBits.push('svg');
+      lines.push('#' + (idx + 1) + ' role=' + (p.role || 'none') + ' name=' + (p.name === 'Guest' ? 'Guest' : 'yes') + ' handle=' + (p.handle ? 'yes' : 'no') +
+        ' alt=' + altKind + ' img=' + size(img) + ' tile=' + tag(p.tile) + ' ' + size(p.tile) + ' bits=' + bits.length +
+        ' safe=[' + safeText(p.tile).join(',') + '] speak=' + (p.speaking ? 'Y' : 'n') + ' [' + (p.reasons || []).join(',') + '] ' + speakingBits.join('+') +
+        ' up: ' + chain.join(' < '));
+    });
+    lines.push('-- outline (structural, depth<=9, max 70) --');
+    var nodes = root.querySelectorAll('*');
+    var shown = 0;
+    for (var i = 0; i < nodes.length && shown < 70; i++) {
+      var n = nodes[i];
+      if (n.closest('#xshtick-host')) continue;
+      var t = n.tagName.toLowerCase();
+      var interesting = /^(h[1-6]|section|nav|ul|li|button|img)$/.test(t) || n.getAttribute('role') || n.getAttribute('data-testid');
+      if (!interesting) continue;
+      var depth = 0, q = n;
+      while (q && q !== root && depth < 20) { depth++; q = q.parentElement; }
+      if (depth > 9) continue;
+      var bits2 = tag(n);
+      if (t === 'img') {
+        var src = n.getAttribute('src') || n.getAttribute('srcset') || '';
+        bits2 += /profile_images/.test(src) ? '[pfp]' : /default_profile/.test(src) ? '[default-pfp]' : '[img]';
+        if (isEmbeddedPostImage(n, root)) bits2 += '[post]';
+      } else if (t === 'button' || /^h[1-6]$/.test(t)) {
+        var tx = (n.textContent || '').trim();
+        if (SAFE.test(tx)) bits2 += ' "' + tx + '"';
+      }
+      lines.push(new Array(depth + 1).join(' ') + bits2 + ' ' + size(n));
+      shown++;
+    }
+    var out = lines.join('\n');
+    try { console.log(out); } catch (e) {}
+    return out;
   }
 
   function scanForPoll() {
@@ -1585,7 +2195,12 @@
       return pollScanCache;
     }
     var scan = scanSpace();
-    pollScanCache = scan.found && scan.people.length ? scan : null;
+    // Never cache a scan that found people but nobody on stage: keep rescanning so late or
+    // re-rendered speaker tiles are picked up on the very next poll.
+    var cacheStage = 0;
+    if (scan.found && scan.people.length) { try { cacheStage = splitRoles(scan).stage.length; } catch (e) { cacheStage = 0; } }
+    pollScanCache = scan.found && scan.people.length && cacheStage > 0 ? scan : null;
+    updateStageWatch(scan, cacheStage);
     pollScanAt = now;
     pollScanUrl = location.href;
     if (pollScanCache && !pollScanObserver && typeof MutationObserver !== 'undefined') {
@@ -1710,6 +2325,12 @@
     var stageData = split.stage;
     var crowdData = split.crowd;
     var crowdTotal = split.crowdTotal;
+    if (!isReplayRoot(scan.root)) {
+      var stable = stabilizeRoster(stageData, split.baseCrowd || crowdData, scan);
+      stageData = stable.stage.slice(0, MAX_STAGE);
+      crowdData = stable.crowd.slice(0, MAX_CROWD);
+      crowdTotal = Math.max(crowdTotal, stable.crowd.length);
+    }
 
     var prevReplay = state.isReplay;
     state.isReplay = isReplay;
@@ -2215,6 +2836,13 @@
       var backFrac = Math.min(0.88, frontFrac + (rows - 1) * ((0.88 - frontFrac) / Math.max(1, maxRows - 1)));
       p.homeY = rows === 1 ? top + avail * frontFrac : top + avail * (frontFrac + (backFrac - frontFrac) * depthT);
       p.row = row;
+      // Keep crowd heads below the stage apron (stageTop + frontH) with a small margin.
+      // Head top is about 59*scale + 2*r above the feet, plus bob; the old fixed fraction put the
+      // nearest row heads a few pixels into the apron on large screens.
+      var apronBottom = L.stageTop + H * 0.045;
+      var headRise = 59 * p.scale + 2 * p.r + 6 * p.scale;
+      var minFeet = apronBottom + headRise + Math.max(6, H * 0.008);
+      if (p.homeY < minFeet) p.homeY = minFeet;
       if (!p.placed) {
         p.x = p.homeX;
         p.y = p.homeY;
@@ -3241,6 +3869,44 @@
   var audioCtx = null, analyser = null, freqData = null, lastAudioTry = 0, realAudioSeen = false, lastRealAudioAt = 0;
   var tappedEntries = new Map(); // media element -> { el, src, ownedStream, owned, original }
   var audioScanNow = true;
+  var hookReady = false, hookBands = null, hookSum = 0, hookPeak = 0, hookTapped = 0, hookDiagStr = '';
+
+  function notifyAudioHook(isActive) {
+    try {
+      window.postMessage({ __xshtickEq: 'ctrl', active: !!isActive }, '*');
+    } catch (e) {}
+  }
+
+  function getEqDiagnostic() {
+    if (hookReady && hookDiagStr) return hookDiagStr;
+    var att = document.querySelectorAll('audio,video').length;
+    var ctxSt = audioCtx ? audioCtx.state : 'none';
+    return 'hook=0 pcs=0 remoteTracks=0 localExcluded=0 media=' + att + '(att=' + att + ',det=0) waNodes=0 tapped=' + tappedEntries.size + '(trk=0,med=' + tappedEntries.size + ',wa=0) ctx=' + ctxSt + ' peak=0 sum=0 errs=0';
+  }
+
+  window.addEventListener('message', function (ev) {
+    if (ev.source !== window || !ev.data || typeof ev.data.__xshtickEq !== 'string') return;
+    if (ev.data.__xshtickEq === 'ready') {
+      hookReady = true;
+      if (typeof ev.data.diag === 'string') hookDiagStr = ev.data.diag;
+      if (overlayOpen) notifyAudioHook(true);
+      return;
+    }
+    if (ev.data.__xshtickEq === 'data') {
+      hookReady = true;
+      if (Array.isArray(ev.data.bands) && ev.data.bands.length === EQ_N) {
+        hookBands = ev.data.bands;
+      }
+      hookSum = ev.data.sum || 0;
+      hookPeak = ev.data.peak || 0;
+      hookTapped = ev.data.tapped || 0;
+      if (typeof ev.data.diag === 'string') hookDiagStr = ev.data.diag;
+      if (hookSum > 12 && hookTapped > 0) {
+        realAudioSeen = true;
+        lastRealAudioAt = performance.now();
+      }
+    }
+  });
 
   function stopOwnedCapture(stream) {
     if (!stream) return;
@@ -3266,6 +3932,10 @@
     if (analyser) { try { analyser.disconnect(); } catch (e) {} }
     analyser = null;
     freqData = null;
+    hookBands = null;
+    hookSum = 0;
+    hookPeak = 0;
+    hookTapped = 0;
     realAudioSeen = false;
     lastRealAudioAt = 0;
     audioScanNow = true;
@@ -3345,6 +4015,7 @@
   }
 
   function ensureAudioTap() {
+    if (hookReady) return;
     var now = performance.now();
     pruneAudioTaps();
     if (tappedEntries.size > 0) resumeAudioContext();
@@ -3352,7 +4023,7 @@
     audioScanNow = false;
     lastAudioTry = now;
 
-    // Mix every active <audio> element. Fall back to <video> only when no audio can be tapped.
+    // Fallback path when page-world hook is not present: mix active <audio> elements, or <video>.
     var audios = document.querySelectorAll('audio');
     for (var i = 0; i < audios.length; i++) {
       if (mediaIsActive(audios[i])) addAudioTap(audios[i]);
@@ -3371,35 +4042,40 @@
         if (mediaIsActive(videos[j])) addAudioTap(videos[j]);
       }
     }
-    // A failed attachment releases the empty graph; keep retrying on the normal interval.
     audioScanNow = false;
   }
 
   function drawEqualizer() {
-    ensureAudioTap();
-    var useReal = false;
+    var isDemo = !!(state.demo || state.autoDemo);
+    var useHook = hookReady && !isDemo;
+    var useReal = !isDemo;
+    var haveLocalSignal = false;
     var now = performance.now();
-    if (analyser && freqData) {
-      analyser.getByteFrequencyData(freqData);
-      var sum = 0;
-      for (var k = 0; k < freqData.length; k++) sum += freqData[k];
-      if (sum > 12 && tappedEntries.size > 0) {
-        realAudioSeen = true;
-        lastRealAudioAt = now;
-        useReal = true;
-      } else if (tappedEntries.size > 0) {
-        // X does not play a speaker's own microphone back to them. Silence is still real audio.
-        var hasAudioTap = false;
-        tappedEntries.forEach(function (entry) {
-          if (entry.el.tagName === 'AUDIO') hasAudioTap = true;
-        });
-        useReal = realAudioSeen || (hasAudioTap && !state.demo && !state.autoDemo);
+
+    if (!isDemo && !useHook) {
+      ensureAudioTap();
+      if (analyser && freqData) {
+        analyser.getByteFrequencyData(freqData);
+        var sum = 0;
+        for (var k = 0; k < freqData.length; k++) sum += freqData[k];
+        if (sum > 12 && tappedEntries.size > 0) {
+          realAudioSeen = true;
+          lastRealAudioAt = now;
+          haveLocalSignal = true;
+        }
+        if ((now - lastRealAudioAt) >= 4000 && sum <= 12) pruneAudioTaps();
       }
-      if ((now - lastRealAudioAt) >= 4000 && sum <= 12) pruneAudioTaps();
     }
+
     var x0 = W * 0.23, wTot = W * 0.54;
     var base = L.stageBack - 4;
     var maxH = H * 0.22;
+    // Real audio: let loud bars climb the back wall to just under the truss lights.
+    // 0.22*H only reaches about halfway up that wall. Demo keeps the old height.
+    if (useReal) {
+      var wallTop = L.trussY + H * 0.035;
+      maxH = Math.max(maxH, base - wallTop);
+    }
     var bw = wTot / EQ_N;
     var sr = (audioCtx && audioCtx.sampleRate) ? audioCtx.sampleRate : 48000;
     var fLen = freqData ? freqData.length : 256;
@@ -3424,10 +4100,16 @@
       drawEqualizer._len = fLen;
     }
     var eqTbl = drawEqualizer._tbl;
+    // Pass 1: raw band values (same shaping as v1.0.15 / the audio hook).
+    var rawV = drawEqualizer._raw || (drawEqualizer._raw = new Float32Array(EQ_N));
     for (var i = 0; i < EQ_N; i++) {
       var band = eqTbl[i];
       var v;
-      if (useReal) {
+      if (isDemo) {
+        v = (0.25 + 0.75 * Math.abs(Math.sin(state.time * (1.5 + i * 0.13) + i))) * Math.min(1, state.level * 3.2) * band.cw;
+      } else if (useHook) {
+        v = (hookBands && hookSum > 12) ? hookBands[i] : 0;
+      } else if (haveLocalSignal) {
         var peak = 0, avg = 0, cnt = band.bHi - band.bLo + 1;
         for (var b = band.bLo; b <= band.bHi; b++) {
           var val = freqData[b];
@@ -3439,9 +4121,38 @@
         var shaped = raw * raw * band.gain * 0.92;
         v = shaped / (1 + shaped * 0.35);
       } else {
-        v = (0.25 + 0.75 * Math.abs(Math.sin(state.time * (1.5 + i * 0.13) + i))) * Math.min(1, state.level * 3.2) * band.cw;
+        // Live Space with silence or no measurable audio: keep bars calm (never fake sine bars).
+        v = 0;
       }
-      eqVals[i] += (v - eqVals[i]) * (useReal ? 0.5 : 0.35);
+      rawV[i] = v;
+    }
+    // Adaptive gain for real audio: the raw^2 shaping leaves loud speech at about half height.
+    // Track a slowly decaying envelope of the loudest band and scale so it lands near a target
+    // height (~0.92), with a capped boost for quiet passages and a soft ceiling so loud audio
+    // never clips flat. Demo bars keep their own animation.
+    var eqGain = 1;
+    if (useReal) {
+      var frameMax = 0;
+      for (var m = 0; m < EQ_N; m++) if (rawV[m] > frameMax) frameMax = rawV[m];
+      var env = drawEqualizer._env || 0;
+      var dtMs = drawEqualizer._envT ? Math.min(250, now - drawEqualizer._envT) : 16;
+      drawEqualizer._envT = now;
+      var decay = Math.pow(0.5, dtMs / 2500); // half-life 2.5 s
+      env = frameMax > env ? frameMax : env * decay;
+      drawEqualizer._env = env;
+      if (env > 0.03) eqGain = Math.max(1, Math.min(2.6, 0.92 / env));
+    }
+    for (var i = 0; i < EQ_N; i++) {
+      var band = eqTbl[i];
+      var v = rawV[i];
+      if (useReal && v > 0) {
+        var ti = EQ_N > 1 ? i / (EQ_N - 1) : 0.5;
+        var center = 1 + 0.12 * Math.exp(-Math.pow((ti - 0.5) / 0.3, 2));
+        var g = v * eqGain * center;
+        v = g <= 0.85 ? g : 0.85 + 0.15 * (1 - Math.exp(-(g - 0.85) / 0.15));
+        if (v > 1) v = 1;
+      }
+      eqVals[i] += (v - eqVals[i]) * (useReal ? 0.62 : 0.35);
       var h = Math.max(2, eqVals[i] * maxH);
       ctx.fillStyle = useReal
         ? 'rgba(255, 196, 110,' + (0.14 + 0.38 * eqVals[i]).toFixed(3) + ')'
@@ -4034,12 +4745,225 @@
     value: {
       scan: function () { var s = scanSpace(); var sp = splitRoles(s); return { found: s.found, rolesSeen: s.rolesSeen, people: s.people.map(function (p) { return { name: p.name, handle: p.handle, role: p.role, speaking: p.speaking, reasons: p.reasons, src: p.src }; }), stage: sp.stage.map(function (p) { return p.name; }), crowd: sp.crowd.map(function (p) { return p.name; }) }; },
       diagnostic: buildDiagnostic,
+      panelDiag: panelDiag,
       state: function () { return { open: overlayOpen, demo: state.demo, autoDemo: state.autoDemo, stage: state.stage.map(function (p) { return { label: p.label, speaking: p.speaking, detected: p.detected, talkTime: Math.round(p.talkTime), imgOk: p.imgOk }; }), crowd: state.crowd.length, fps: host ? host.dataset.fps : null }; },
       open: openOverlay,
       close: closeOverlay
     },
     configurable: false
   });
+
+  // Page-console helper. Content scripts live in an isolated world, so also expose it through a
+  // DOM event bridge: in the page console, dispatchEvent(new Event('xshtick-panel-diag')) prints the outline.
+  try { Object.defineProperty(window, '__xshtickPanelDiag', { value: panelDiag, configurable: true }); } catch (e) {}
+  document.addEventListener('xshtick-panel-diag', function () { panelDiag(); });
+  // Page-console bridge: lets the owner run window.__xshtick.panelDiag() from the normal page console.
+  // Only the sanitized diag text crosses to the page, via a DOM attribute.
+  try {
+    document.addEventListener('xshtick-diag-request', function () {
+      var text = '';
+      try { text = panelDiag(); } catch (e) { text = 'diag failed'; }
+      try {
+        document.documentElement.setAttribute('data-xshtick-diag', text);
+        document.dispatchEvent(new CustomEvent('xshtick-diag-response'));
+      } catch (e) {}
+    });
+    // Firefox: export a wrapper onto the page window directly (no inline script, CSP-safe).
+    try {
+      if (typeof window.wrappedJSObject !== 'undefined' && typeof exportFunction === 'function') {
+        var pw = window.wrappedJSObject;
+        var fn = exportFunction(function () {
+          var text = '';
+          try { text = panelDiag(); } catch (e) { text = 'diag failed'; }
+          return text;
+        }, pw);
+        var obj = pw.__xshtick || new pw.Object();
+        obj.panelDiag = fn;
+        pw.__xshtick = obj;
+        pw.__xshtickPanelDiag = fn;
+      }
+    } catch (e) {}
+    var bridge = document.createElement('script');
+    bridge.textContent = '(function(){try{var x=window.__xshtick||{};if(x.panelDiag&&x.__bridged)return;x.panelDiag=function(){document.dispatchEvent(new Event("xshtick-diag-request"));var t=document.documentElement.getAttribute("data-xshtick-diag")||"";document.documentElement.removeAttribute("data-xshtick-diag");return t;};x.__bridged=true;window.__xshtick=x;window.__xshtickPanelDiag=x.panelDiag;}catch(e){}})();';
+    (document.documentElement || document.head).appendChild(bridge);
+    bridge.remove();
+  } catch (e) {}
+
+
+  // ---- Dev-mode diagnostic readout: Ctrl+Shift+Alt+D while a Space is open ----
+  var recentErrors = [];
+  function noteError(msg) {
+    try {
+      var t = String(msg || '').replace(/\s+/g, ' ').slice(0, 160);
+      // strip URLs, @handles and quoted strings so nothing personal is kept
+      t = t.replace(/https?:\/\/\S+/g, '<url>').replace(/@[A-Za-z0-9_]+/g, '@<handle>').replace(/"[^"]*"|'[^']*'/g, '<str>');
+      recentErrors.push(new Date().toTimeString().slice(0, 8) + ' ' + t);
+      if (recentErrors.length > 5) recentErrors.shift();
+    } catch (e) {}
+  }
+  window.addEventListener('error', function (e) { noteError((e && e.message) || 'error'); });
+  window.addEventListener('unhandledrejection', function (e) { var r = e && e.reason; noteError('unhandledrejection: ' + ((r && r.message) || r || '')); });
+
+  function browserLabel() {
+    var ua = navigator.userAgent || '';
+    var m;
+    if ((m = /Firefox\/([\d.]+)/.exec(ua))) return 'Firefox ' + m[1];
+    if ((m = /Edg\/([\d.]+)/.exec(ua))) return 'Edge ' + m[1];
+    if ((m = /Chrome\/([\d.]+)/.exec(ua))) return 'Chrome ' + m[1];
+    if ((m = /Version\/([\d.]+).*Safari/.exec(ua))) return 'Safari ' + m[1];
+    return 'other';
+  }
+
+  function buildDevDiag() {
+    var lines = [];
+    var ver = '?';
+    try { ver = chrome.runtime.getManifest().version; } catch (e) {}
+    var scan;
+    try { scan = scanSpace(); } catch (e) { noteError('scan failed: ' + (e && e.message)); scan = { root: null, people: [], rolesSeen: false }; }
+    var split = { stage: [], crowd: [], crowdTotal: 0 };
+    try { split = splitRoles(scan); } catch (e) { noteError('split failed: ' + (e && e.message)); }
+    var root = scan.root;
+    var tid = root ? (root.getAttribute('data-testid') || root.tagName.toLowerCase()) : 'none';
+    lines.push('Xshtick diagnostics v' + ver + ' · ' + new Date().toISOString());
+    lines.push('browser=' + browserLabel() + ' viewport=' + window.innerWidth + 'x' + window.innerHeight + ' dpr=' + (window.devicePixelRatio || 1));
+    lines.push('root=' + tid + (root ? ' ' + Math.round(root.getBoundingClientRect().width) + 'x' + Math.round(root.getBoundingClientRect().height) : ''));
+    lines.push('people=' + scan.people.length + ' stage=' + split.stage.length + ' crowd=' + split.crowdTotal +
+      ' rolesSeen=' + !!scan.rolesSeen + ' inferred=' + (scan.stageInferred || 0) + ' anonymous=' + !!scan.anonymous +
+      ' overlay=' + (overlayOpen ? 'open' : 'closed'));
+    // Stable anonymous ids: P1, P2 ... in scan order.
+    var ids = new Map();
+    scan.people.forEach(function (p, i) { ids.set(p.key, 'P' + (i + 1)); });
+    var stageKeys = new Set(split.stage.map(function (p) { return p.key; }));
+    lines.push('-- people (role / rule / where / speaking) --');
+    scan.people.slice(0, 80).forEach(function (p) {
+      var rule = p.roleRule || (p.role ? 'label' : 'none');
+      if (!scan.rolesSeen && stageKeys.has(p.key)) rule = rule === 'none' ? 'position' : rule;
+      var rs = p.tile ? p.tile.getBoundingClientRect() : null;
+      lines.push(ids.get(p.key) + ' role=' + (p.role || 'none') + ' rule=' + rule +
+        ' where=' + (stageKeys.has(p.key) ? 'stage' : 'crowd') +
+        ' speaking=' + (p.speaking ? 'Y' : 'n') + ' [' + (p.reasons || []).join(',') + ']'
+        + (p.name === 'Guest' ? ' name=Guest' : '') + (p.handle ? '' : ' handle=none') +
+        (rs ? ' tile=' + Math.round(rs.width) + 'x' + Math.round(rs.height) : '') +
+        (stageKeys.has(p.key) && p.tile && p.img ? ' fp{' + speakFingerprint(p.tile, p.img) + '}' : ''));
+    });
+    if (scan.people.length > 80) lines.push('... ' + (scan.people.length - 80) + ' more');
+    var st = null;
+    try { st = window.__xshtick && window.__xshtick.state ? window.__xshtick.state() : null; } catch (e) {}
+    if (st) {
+      var sp = (st.stage || []).filter(function (d) { return d.speaking; }).length;
+      lines.push('rendered: open=' + !!st.open + ' stage=' + (st.stage || []).length + ' crowd=' + (st.crowd || 0) + ' talking=' + sp);
+    }
+    lines.push('-- equalizer --');
+    try { lines.push(getEqDiagnostic()); } catch (e) { lines.push('eq diag unavailable'); }
+    lines.push('-- panel outline (grid first) --');
+    try {
+      var pd = panelDiag().split('\n');
+      var gi = -1;
+      for (var g = 0; g < pd.length; g++) if (/-- participant tiles/.test(pd[g])) { gi = g; break; }
+      var oi = -1;
+      for (var o = 0; o < pd.length; o++) if (/-- outline/.test(pd[o])) { oi = o; break; }
+      if (gi >= 0) lines = lines.concat(pd.slice(gi, oi >= 0 ? oi : undefined));
+      lines = lines.concat(pd.slice(0, gi >= 0 ? gi : undefined));
+      if (oi >= 0) lines = lines.concat(pd.slice(oi));
+    } catch (e) { lines.push('outline unavailable'); }
+    lines.push('-- recent errors (' + recentErrors.length + ') --');
+    lines = lines.concat(recentErrors.length ? recentErrors : ['none']);
+    return lines.join('\n');
+  }
+
+  function showDiagToast(msg) {
+    try {
+      if (!shadow) return;
+      var t = shadow.getElementById('xshtick-diag-toast');
+      if (!t) {
+        t = document.createElement('div');
+        t.id = 'xshtick-diag-toast';
+        t.setAttribute('role', 'status');
+        t.style.cssText = 'position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#1d1f23;color:#fff;padding:8px 14px;border-radius:999px;font:600 13px system-ui,sans-serif;z-index:2147483647;pointer-events:none;box-shadow:0 2px 10px rgba(0,0,0,.4);opacity:0;transition:opacity .2s';
+        shadow.appendChild(t);
+      }
+      t.textContent = msg;
+      t.style.opacity = '1';
+      clearTimeout(t.__hide);
+      t.__hide = setTimeout(function () { t.style.opacity = '0'; }, 2500);
+    } catch (e) {}
+  }
+
+  function downloadDiag(text) {
+    try {
+      var blob = new Blob([text], { type: 'text/plain' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = 'xshtick-diagnostics.txt';
+      a.style.display = 'none';
+      (document.body || document.documentElement).appendChild(a);
+      a.click();
+      setTimeout(function () { try { a.remove(); URL.revokeObjectURL(url); } catch (e) {} }, 1000);
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function legacyCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+      (document.body || document.documentElement).appendChild(ta);
+      ta.select();
+      var ok = document.execCommand && document.execCommand('copy');
+      ta.remove();
+      return !!ok;
+    } catch (e) { return false; }
+  }
+
+  function deliverDiag(text) {
+    var done = function (ok) {
+      if (ok) { showDiagToast('Xshtick diagnostics copied'); return; }
+      var dl = downloadDiag(text);
+      showDiagToast(dl ? 'Xshtick diagnostics saved as xshtick-diagnostics.txt' : 'Xshtick diagnostics could not be copied');
+    };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(legacyCopy(text)); });
+        return;
+      }
+    } catch (e) {}
+    done(legacyCopy(text));
+  }
+
+  function isTypingTarget(e) {
+    var path = e.composedPath ? e.composedPath() : [e.target];
+    for (var i = 0; i < path.length; i++) {
+      var el = path[i];
+      if (!el || el.nodeType !== 1) continue;
+      var tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (el.isContentEditable) return true;
+      var ce = el.getAttribute && el.getAttribute('contenteditable');
+      if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+      if (el.getAttribute && el.getAttribute('role') === 'textbox') return true;
+    }
+    var a = document.activeElement;
+    if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable)) return true;
+    return false;
+  }
+
+  window.addEventListener('keydown', function (e) {
+    if (!(e.ctrlKey && e.shiftKey && e.altKey) || e.metaKey) return;
+    if (e.code !== 'KeyD' && String(e.key).toLowerCase() !== 'd') return;
+    if (e.repeat) return;
+    if (isTypingTarget(e)) return;
+    var root = null;
+    try { root = findSpaceRoot(); } catch (err) {}
+    if (!root) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var text;
+    try { text = buildDevDiag(); } catch (err) { noteError('diag failed: ' + (err && err.message)); text = 'Xshtick diagnostics failed'; }
+    deliverDiag(text);
+  }, true);
 
   if (document.body) startPresence();
   else document.addEventListener('DOMContentLoaded', startPresence, { once: true });
